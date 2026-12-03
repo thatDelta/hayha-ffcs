@@ -25,6 +25,8 @@ CGO_ENABLED=0 go build -o hayha-ffcs .
 
 Credentials: `VTOP_USER` / `VTOP_PASS` env vars, or the login screen. With both set, it logs in by itself.
 
+**Saved login:** on the login screen, `ctrl+s` ticks "remember login". After a successful login, your username and password are saved to `~/.vtop-sniper.json` (file mode 0600, readable only by you, **not encrypted**). From then on the tool logs in by itself at start, solving the captcha too. `ctrl+f` forgets the saved password.
+
 > VTOP allows one session per account. Logging in with the tool signs your browser out, and the other way round.
 
 ## Protocol (verified on the live AddDrop portal)

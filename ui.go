@@ -99,6 +99,7 @@ type model struct {
 	solved     CaptchaResult
 	loginErr   string
 	autoTried  bool
+	remember   bool // save username+password after a successful login
 
 	// home
 	menu int
@@ -183,7 +184,8 @@ func initialModel(cfg Config, client *Client, logs *logBuf, demo bool) model {
 	sf := newInput("slot filter, e.g. F2 (blank = all)", 24, 20)
 
 	m := model{screen: screenLogin, cfg: cfg, client: client, logs: logs, demo: demo, spin: sp,
-		inputs: []textinput.Model{un, pw, cp}, snipeIn: si, secFilter: sf,
+		remember: cfg.Username != "" && cfg.Password != "" && savedPassword(),
+		inputs:   []textinput.Model{un, pw, cp}, snipeIn: si, secFilter: sf,
 		discoverOut: "vtop-discovery-" + time.Now().Format("20060102-150405")}
 	if cfg.Username == "" {
 		m.focus = 0
@@ -373,6 +375,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.loginErr = ""
 		m.screen = screenHome
+		if m.remember && !m.demo {
+			if err := rememberLogin(m.inputs[0].Value(), m.inputs[1].Value()); err != nil {
+				m.logs.Printf("save login: %v", err)
+			}
+		}
 		m.status = successStyle.Render("logged in as " + strings.ToUpper(m.inputs[0].Value()))
 		m.keepAliveStop = make(chan struct{})
 		go m.client.KeepAlive(time.Duration(m.cfg.KeepAliveSec)*time.Second, m.keepAliveStop)
@@ -510,6 +517,19 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case "shift+tab", "up":
 			m.setFocus((m.focus + len(m.inputs) - 1) % len(m.inputs))
+			return m, nil
+		case "ctrl+s":
+			m.remember = !m.remember
+			return m, nil
+		case "ctrl+f":
+			m.remember = false
+			if err := forgetLogin(); err != nil {
+				m.loginErr = "couldn't clear saved login: " + err.Error()
+			} else {
+				m.loginErr = ""
+				m.inputs[1].SetValue("")
+				m.status = dimStyle.Render("saved login removed")
+			}
 			return m, nil
 		case "ctrl+r":
 			m.busy = "refreshing captcha…"
@@ -975,16 +995,15 @@ func (m model) viewLogin() string {
 		}
 		b.WriteString(fmt.Sprintf("%s%-9s %s\n", p, headerStyle.Render(labels[i]), in.View()))
 	}
-	if len(m.queue) > 0 {
-		b.WriteString("\n" + headerStyle.Render(fmt.Sprintf("Queue (%d)", len(m.queue))) + dimStyle.Render("  — ctrl+s hunts all of these plus the form, on one session") + "\n")
-		for i, t := range m.queue {
-			b.WriteString(fmt.Sprintf("  %d. %s\n", i+1, describeTarget(t)))
-		}
+	box := "[ ]"
+	if m.remember {
+		box = successStyle.Render("[x]")
 	}
+	b.WriteString("\n  " + box + " remember login" + dimStyle.Render("  (ctrl+s; saved in ~/.vtop-sniper.json, readable only by you; ctrl+f forgets it)") + "\n")
 	if m.loginErr != "" {
 		b.WriteString("\n" + errStyle.Render("✗ "+m.loginErr) + "\n")
 	}
-	b.WriteString("\n" + dimStyle.Render("enter: next/login  tab: switch field  ctrl+r: new captcha  ctrl+a: auto-login  esc: quit"))
+	b.WriteString("\n" + dimStyle.Render("enter: next/login  tab: switch field  ctrl+r: new captcha  ctrl+a: auto-login  ctrl+s: remember  esc: quit"))
 	return b.String()
 }
 
@@ -1311,6 +1330,12 @@ func (m model) viewSniper() string {
 			p = accentStyle.Render("› ")
 		}
 		b.WriteString(fmt.Sprintf("%s%-9s %s\n", p, headerStyle.Render(labels[i]), in.View()))
+	}
+	if len(m.queue) > 0 {
+		b.WriteString("\n" + headerStyle.Render(fmt.Sprintf("Queue (%d)", len(m.queue))) + dimStyle.Render("  — ctrl+s hunts all of these plus the form, on one session") + "\n")
+		for i, t := range m.queue {
+			b.WriteString(fmt.Sprintf("  %d. %s\n", i+1, describeTarget(t)))
+		}
 	}
 	b.WriteString("\n" + dimStyle.Render("Course you hold → switches in place (never drops). Course you don't hold → watches read-only and registers on a seat. Swap out → drops that course only once the target seat + lab are confirmed (needs allow_drop; otherwise it just alerts).") + "\n")
 	b.WriteString(dimStyle.Render(fmt.Sprintf("poll %dms   ", m.cfg.PollMs)))

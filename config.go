@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 const configFile = ".vtop-sniper.json"
@@ -87,4 +88,35 @@ func saveConfig(cfg Config) error {
 	}
 	// 0600: the file may hold your password.
 	return os.WriteFile(configPath(), data, 0600)
+}
+
+// Saved login ("remember login" on the login screen). The password is stored
+// in the config file, which is written 0600 (readable only by you). It is
+// not encrypted: anyone with access to your user account can read it.
+func rememberLogin(user, pass string) error {
+	cfg, err := loadConfig()
+	if err != nil {
+		return err
+	}
+	cfg.Username, cfg.Password = strings.ToUpper(strings.TrimSpace(user)), pass
+	return saveConfig(cfg)
+}
+
+func forgetLogin() error {
+	cfg, err := loadConfig()
+	if err != nil {
+		return err
+	}
+	if cfg.Password == "" {
+		return nil
+	}
+	cfg.Password = ""
+	return saveConfig(cfg)
+}
+
+// savedPassword reports whether the password came from the config file
+// (rather than VTOP_PASS), so the checkbox starts ticked only for a saved one.
+func savedPassword() bool {
+	cfg, err := loadConfig()
+	return err == nil && cfg.Password != ""
 }
