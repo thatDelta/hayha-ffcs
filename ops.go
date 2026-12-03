@@ -210,7 +210,13 @@ func (op DropOp) Run(c *Client, emit func(OpStep)) error {
 // nothing was sent past the point of no return.
 func dropCourse(c *Client, th Course, emit func(OpStep)) (bool, error) {
 	tp := time.Now()
-	if th.CourseCat != "" {
+	if cat := c.categoryOf(th.CourseID); cat != "" {
+		// the category that actually lists it (e.g. Re-registration)
+		if err := c.PrimeCode(cat); err != nil {
+			emit(OpStep{Step: "category", Status: "failed", Detail: err.Error() + " — nothing was changed"})
+			return false, err
+		}
+	} else if th.CourseCat != "" {
 		if err := c.PrimeCategory(th.CourseCat); errors.Is(err, errUnknownCategory) {
 			emit(OpStep{Step: "category", Status: "warn", Detail: err.Error() + " — continuing without selecting it"})
 		} else if err != nil {
@@ -262,6 +268,8 @@ const (
 func reAdd(c *Client, th Course, classID, labClass string, deadline time.Time) (readdState, string) {
 	hidden := 0
 	last := "timed out"
+	cands := c.categoryCandidates()
+	fails := 0
 	for attempt := 1; time.Now().Before(deadline); attempt++ {
 		p, err := c.CoursePage(th.CourseID)
 		if errors.Is(err, ErrSectionsHidden) {
@@ -273,6 +281,14 @@ func reAdd(c *Client, th Course, classID, labClass string, deadline time.Time) (
 		}
 		if err != nil {
 			last = err.Error()
+			// not found under this category (Re-registration courses are
+			// listed under RR): after 2 misses, try the next category
+			if fails++; fails >= 2 && len(cands) > 0 {
+				next := cands[(fails-2)%len(cands)]
+				c.setCategoryOf(th.CourseID, next)
+				last += " (trying category " + next + ")"
+				continue
+			}
 			time.Sleep(30 * time.Millisecond)
 			continue
 		}

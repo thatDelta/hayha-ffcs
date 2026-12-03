@@ -22,6 +22,10 @@ func (c *Client) SelectTheory(theory Section) (*CoursePage, error) {
 	if a["data-parameter1"] == "" || a["data-parameter4"] == "" {
 		return nil, errors.New("theory section has no selection data")
 	}
+	c.navMu.Lock()
+	if cat := c.catOf[a["data-parameter1"]]; cat != "" && cat != c.curCat {
+		_, _ = c.listCategory(cat, 1)
+	}
 	body, err := c.Post(c.ep.LabSections, url.Values{
 		"courseId":          {a["data-parameter1"]},
 		"erpId":             {a["data-parameter2"]},
@@ -30,6 +34,7 @@ func (c *Client) SelectTheory(theory Section) (*CoursePage, error) {
 		"page":              {a["data-parameter5"]},
 		"null":              {"null"},
 	})
+	c.navMu.Unlock()
 	if err != nil {
 		return nil, err
 	}

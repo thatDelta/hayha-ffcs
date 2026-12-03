@@ -1,10 +1,9 @@
 package main
 
 import (
-	"net/url"
+	"errors"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -78,13 +77,17 @@ func parseCourseList(body string) []ListedCourse {
 func (c *Client) CourseList(code string) ([]ListedCourse, error) {
 	var all []ListedCourse
 	seen := map[string]bool{}
+	c.navMu.Lock()
+	defer c.navMu.Unlock()
 	for page := 1; page <= 30; page++ {
-		body, err := c.Post(c.ep.RegOption, url.Values{
-			"registrationOption": {code}, "pageSize": {"10"}, "page": {strconv.Itoa(page)},
-			"subCourseOption": {""}, "flag": {"0"}, "null": {"null"},
-		})
+		body, err := c.listCategory(code, page)
 		if err != nil {
 			return all, err
+		}
+		if page == 1 && len(parseCourseList(body)) == 0 {
+			if msg := infoMessage(body); msg != "" {
+				return nil, errors.New(msg)
+			}
 		}
 		fresh := 0
 		for _, lc := range parseCourseList(body) {

@@ -26,7 +26,7 @@ hayha-ffcs
 
 The binary goes to `$(go env GOPATH)/bin`; add that to your PATH if `hayha-ffcs` isn't found. Update with the same command.
 
-If `@latest` still gives you an old version (the Go module proxy caches it for a while), install the release tag directly, e.g. `@v1.1.0`, or add `GOPROXY=direct`.
+If `@latest` still gives you an old version (the Go module proxy caches it for a while), install the release tag directly, e.g. `@v1.1.1`, or add `GOPROXY=direct`.
 
 ## Build from source
 
@@ -93,6 +93,8 @@ Watching is read-only: a course you don't hold can be polled while you keep ever
 
 - **Queue**: `ctrl+a` adds the form to the queue and `ctrl+s` hunts everything queued at once, on one session. Reads interleave, while every register, swap or reset gets the session to itself, so a poll can never land between the Delete page and its confirm. If two queued swaps name the same course, the second finds it already gone and changes nothing.
 - **Categories** are read from your own main page at login (`registrationOption` radios), so names like Re-registration, Multidisciplinary Elective or baskets work. The built-in table is only a fallback.
+- **Re-registration courses**: View/Modify shows a re-registered course under its original category, but the portal lists it under "Re - Registration". The tool remembers which category lists each course, and if a course page won't load after a drop it tries the other categories (Re-registration first) until it finds it.
+- **"Already earned the required number of credits"**: the portal refuses to list a category once its credits are complete. This check runs on the server, so Browse can't show that category until a course in it is dropped.
 
 Without a swap course it never drops anything:
 - **course you hold** → polls the Modify screen and switches in place (slot filter defaults to your current slot)

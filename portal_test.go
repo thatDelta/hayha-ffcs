@@ -37,6 +37,7 @@ type fakePortal struct {
 	lastDelID   string
 	pageCalls   int // processCourseRegistration requests
 	updateCalls int
+	rrOnly      map[string]bool // course page only loads with "RR" selected
 }
 
 type fakeCourse struct{ code, typ, slot, venue, fac, clash string }
@@ -244,6 +245,10 @@ func (fp *fakePortal) serveApp(w http.ResponseWriter, r *http.Request, path stri
 			return
 		}
 		code := strings.TrimSuffix(strings.TrimPrefix(r.Form.Get("courseId"), "CH_"), "_00100")
+		if fp.rrOnly[code] && fp.primed != "RR" {
+			fmt.Fprint(w, `<html><body>no sections</body></html>`)
+			return
+		}
 		fmt.Fprint(w, fp.coursePage(code))
 	case "/processRegisterCourse":
 		code := r.Form.Get("courseCode")
@@ -646,5 +651,30 @@ func TestModifyResetRoundTrip(t *testing.T) {
 	}
 	if fp.held["BSTS302P"] != "CH2026279900101" || fp.updateCalls != 2 || fp.dropCalls != 0 {
 		t.Fatalf("not back in own class: %v updates=%d drops=%d\n%+v", fp.held, fp.updateCalls, fp.dropCalls, steps)
+	}
+}
+
+// A Re-registration course: View/Modify shows its original category, but its
+// course page only loads with "Re - Registration" selected. The re-add must
+// find it there instead of failing.
+func TestResetReRegistrationCategory(t *testing.T) {
+	fp, c, _ := setup(t)
+	t.Setenv("HOME", t.TempDir())
+	login(t, c)
+	fp.rrOnly = map[string]bool{"BMGT102L": true}
+	h := heldMap(t, c)
+	var all []Course
+	for _, v := range h {
+		all = append(all, v)
+	}
+	var steps []OpStep
+	if err := (DropOp{Held: h["BMGT102L"], Registered: all, AllowDrop: true}).Run(c, func(s OpStep) { steps = append(steps, s) }); err != nil {
+		t.Fatalf("reset failed: %v\n%+v", err, steps)
+	}
+	if fp.held["BMGT102L"] != "CH2026279901103" {
+		t.Fatalf("not restored: %v\n%+v", fp.held, steps)
+	}
+	if c.categoryOf("CH_BMGT102L_00100") != "RR" {
+		t.Fatalf("category not learned: %q", c.categoryOf("CH_BMGT102L_00100"))
 	}
 }

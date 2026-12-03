@@ -49,6 +49,11 @@ type Client struct {
 	// shared, multi-step actions (register, swap, reset) take it exclusive so
 	// no poll lands between e.g. the Delete page and its confirm.
 	Gate sync.RWMutex
+
+	// category navigation (navcat.go)
+	navMu  sync.Mutex
+	curCat string
+	catOf  map[string]string
 }
 
 func newClient(ep Endpoints, logf func(string, ...any)) *Client {
@@ -427,6 +432,10 @@ var ErrSectionsHidden = errors.New("portal hides sections for a course you alrea
 
 // CoursePage loads a course's registration page (what "Proceed" does).
 func (c *Client) CoursePage(courseID string) (*CoursePage, error) {
+	c.navMu.Lock()
+	if cat := c.catOf[courseID]; cat != "" && cat != c.curCat {
+		_, _ = c.listCategory(cat, 1) // re-select the category that lists it
+	}
 	body, err := c.Post(c.ep.Sections, url.Values{
 		"courseId":   {courseID},
 		"page":       {"1"},
@@ -434,6 +443,7 @@ func (c *Client) CoursePage(courseID string) (*CoursePage, error) {
 		"searchVal":  {"NONE"},
 		"null":       {"null"},
 	})
+	c.navMu.Unlock()
 	if err != nil {
 		return nil, err
 	}

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -48,10 +47,9 @@ func (c *Client) PrimeCategory(category string) error {
 	if code == "" {
 		return fmt.Errorf("%w %q", errUnknownCategory, category)
 	}
-	_, err := c.Post(c.ep.RegOption, url.Values{
-		"registrationOption": {code}, "pageSize": {"10"}, "page": {"1"},
-		"subCourseOption": {""}, "flag": {"0"}, "null": {"null"},
-	})
+	c.navMu.Lock()
+	defer c.navMu.Unlock()
+	_, err := c.listCategory(code, 1)
 	return err
 }
 
@@ -67,13 +65,12 @@ var reCourseIDAttr = regexp.MustCompile(`data-parameter1="(CH_[A-Z0-9]+_\d+)"`)
 func (c *Client) FindCourseID(code string) (id, category string, err error) {
 	code = strings.ToUpper(strings.TrimSpace(code))
 	prefix := "CH_" + code + "_"
+	c.navMu.Lock()
+	defer c.navMu.Unlock()
 	for _, cat := range c.scanOrder() {
 		seen := map[string]bool{}
 		for page := 1; page <= 20; page++ {
-			body, err := c.Post(c.ep.RegOption, url.Values{
-				"registrationOption": {cat}, "pageSize": {"10"}, "page": {strconv.Itoa(page)},
-				"subCourseOption": {""}, "flag": {"0"}, "null": {"null"},
-			})
+			body, err := c.listCategory(cat, page)
 			if err != nil {
 				return "", "", err
 			}
