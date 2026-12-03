@@ -296,7 +296,7 @@ func (m model) keyPicked(key string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if !m.cfg.AllowDrop {
-			m.secMsg = warnStyle.Render(`swapping drops a course: set "allow_drop": true in ~/.vtop-sniper.json`)
+			m.secMsg = warnStyle.Render("swapping drops a course: press D on the menu to turn drops on")
 			return m, nil
 		}
 		m.secAction = "swap"
@@ -387,9 +387,6 @@ func (m model) viewBrowseList() string {
 	b.WriteString(headerStyle.Render("⌕ ") + m.listFilter.View() + "\n\n")
 	if m.listErr != "" {
 		b.WriteString(errStyle.Render("✗ "+m.listErr) + "\n")
-		if isCreditsDone(m.listErr) {
-			b.WriteString(dimStyle.Render("  The portal refuses to list a category once its credits are complete. That check runs on VIT's server for\n  the list itself, so it can't be skipped without dropping a course from that category first. Other sections of\n  a course you already hold are still visible: My Courses → s (Modify view, nothing dropped).") + "\n")
-		}
 	}
 	vis := m.visibleList()
 	held := map[string]bool{}

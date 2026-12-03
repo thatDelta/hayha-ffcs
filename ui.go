@@ -429,6 +429,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.secErr = msg.err.Error()
 			if errors.Is(msg.err, ErrSectionsHidden) {
 				m.secErr = "you already hold this course; the portal hides its sections"
+			} else if isCreditsDone(m.secErr) {
+				m.secErr += "\n\nThe portal hides sections for every course in a category whose credits you have already completed.\nThat check runs on VIT's server, and no other portal view shows them either (tested). It's the same in the browser.\nTo see or take a course here, drop the course in this category first."
 			}
 		}
 		m.secCur = 0
