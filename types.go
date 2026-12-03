@@ -54,7 +54,9 @@ type SnipeTarget struct {
 	LabSlotPref string `json:"lab_slot_pref,omitempty"`
 	ClassID     string `json:"class_id,omitempty"` // exact section, overrides prefs
 	CourseType  string `json:"course_type,omitempty"`
-	SwapOut     string `json:"swap_out,omitempty"` // held course to give up when the target clashes with it
+	SwapOut     string `json:"swap_out,omitempty"`     // held course to give up when the target clashes with it
+	LabClassID  string `json:"lab_class_id,omitempty"` // exact lab section (picked in Browse)
+	Label       string `json:"-"`                      // display: slot · faculty
 }
 
 type Endpoints struct {

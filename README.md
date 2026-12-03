@@ -64,6 +64,8 @@ The portal refuses Modify for theory/lab co-requisite pairs ("delete and enroll 
 
 ## Sniper
 
+No typing: in **Browse**, open a course, pick a section (and its lab) and press `w` to add it to the sniper list. In My Courses → sections, `ctrl+w` does the same. Add as many as you like, including several sections of the same course; the first one won stops the others for that course. Then go to **Sniper** and press `enter` to hunt them all on one session (`d` removes one, `c` clears the list, `x` stops).
+
 Watching is read-only: a course you don't hold can be polled while you keep everything you have. The first poll lists every section with slot, faculty and seats.
 
 - **Swap out** (e.g. `BCSE419L`): when the target section clashes with a course you hold, it confirms the target still has a seat *and* a compatible lab, then drops that course, registers the target, and restores the old course if the target fails. Needs `allow_drop`; without it the sniper only alerts.

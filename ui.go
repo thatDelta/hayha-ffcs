@@ -129,6 +129,7 @@ type model struct {
 	// sniper
 	snipeIn    []textinput.Model
 	snipeFocus int
+	snipeCur   int
 	sniper     *Squad
 	queue      []SnipeTarget
 	snipeLog   []string
@@ -744,13 +745,9 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "ctrl+w":
 			if m.secCur < len(opts) {
 				o := opts[m.secCur]
-				m.snipeIn[0].SetValue(m.secCourse.CourseCode)
-				m.snipeIn[1].SetValue("")
-				m.snipeIn[2].SetValue(o.Slot)
-				m.snipeIn[3].SetValue("")
-				m.snipeIn[4].SetValue("")
-				m.screen = screenSniper
-				return m.startSniperWith(SnipeTarget{CourseCode: m.secCourse.CourseCode, CourseID: m.secCourse.CourseID, SlotPref: o.Slot, ClassID: o.ClassID})
+				m.queueTarget(SnipeTarget{CourseCode: m.secCourse.CourseCode, CourseID: m.secCourse.CourseID, SlotPref: o.Slot, ClassID: o.ClassID,
+					Label: o.Slot + " · " + o.Venue + " · " + o.Faculty})
+				m.secMsg = successStyle.Render(fmt.Sprintf("⌖ added to the sniper list (%d) — Sniper → enter starts them all", len(m.queue)))
 			}
 			return m, nil
 		}
@@ -795,62 +792,42 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case screenSniper:
 		running := m.sniper != nil && m.sniper.Running()
-		switch key {
-		case "esc":
-			if running {
+		if running {
+			if key == "esc" || key == "x" || key == "ctrl+x" {
 				m.sniper.Stop()
+			}
+			return m, nil
+		}
+		switch key {
+		case "esc", "b":
+			m.screen = screenHome
+		case "n", "a":
+			return m.openBrowse()
+		case "up", "k":
+			if m.snipeCur > 0 {
+				m.snipeCur--
+			}
+		case "down", "j":
+			if m.snipeCur < len(m.queue)-1 {
+				m.snipeCur++
+			}
+		case "d", "delete", "backspace":
+			if m.snipeCur < len(m.queue) {
+				m.queue = append(m.queue[:m.snipeCur:m.snipeCur], m.queue[m.snipeCur+1:]...)
+				if m.snipeCur >= len(m.queue) && m.snipeCur > 0 {
+					m.snipeCur--
+				}
+			}
+		case "c":
+			m.queue, m.snipeCur = nil, 0
+		case "enter", "s", "ctrl+s":
+			if len(m.queue) == 0 {
+				m.snipeLog = append(m.snipeLog, warnStyle.Render("list is empty — press n, pick a section in Browse and press w"))
 				return m, nil
 			}
-			m.screen = screenHome
-			return m, nil
-		case "ctrl+x":
-			if running {
-				m.sniper.Stop()
-			}
-			return m, nil
-		case "ctrl+s":
-			if !running {
-				return m.startSniper()
-			}
-			return m, nil
-		case "ctrl+a":
-			if !running {
-				t := m.formTarget()
-				if t.CourseCode == "" {
-					m.snipeLog = append(m.snipeLog, errStyle.Render("course code required"))
-					return m, nil
-				}
-				m.queue = append(m.queue, t)
-				m.snipeLog = append(m.snipeLog, accentStyle.Render("queued "+describeTarget(t)))
-				for i := range m.snipeIn {
-					m.snipeIn[i].SetValue("")
-				}
-				m.setSnipeFocus(0)
-			}
-			return m, nil
-		case "ctrl+d":
-			if !running && len(m.queue) > 0 {
-				m.queue = nil
-				m.snipeLog = append(m.snipeLog, dimStyle.Render("queue cleared"))
-			}
-			return m, nil
-		case "tab", "down":
-			if !running {
-				m.setSnipeFocus((m.snipeFocus + 1) % len(m.snipeIn))
-			}
-			return m, nil
-		case "shift+tab", "up":
-			if !running {
-				m.setSnipeFocus((m.snipeFocus + len(m.snipeIn) - 1) % len(m.snipeIn))
-			}
-			return m, nil
+			return m.startSquad(m.queue)
 		}
-		if running {
-			return m, nil
-		}
-		var cmd tea.Cmd
-		m.snipeIn[m.snipeFocus], cmd = m.snipeIn[m.snipeFocus].Update(k)
-		return m, cmd
+		return m, nil
 
 	case screenBrowseCats:
 		return m.keyBrowseCats(key)
@@ -1003,7 +980,6 @@ func (m model) startSquad(targets []SnipeTarget) (tea.Model, tea.Cmd) {
 		m.sniper.Stop()
 	}
 	m.sniper = newSquad(m.client, m.cfg, targets, m.courses)
-	m.queue = nil
 	for _, t := range targets {
 		m.snipeLog = append(m.snipeLog, accentStyle.Render("hunting "+describeTarget(t)))
 	}
@@ -1137,6 +1113,9 @@ func (m model) viewHome() string {
 		label := it
 		if i == 0 && len(m.cart) > 0 {
 			label += lipgloss.NewStyle().Foreground(cPink).Render(fmt.Sprintf("  ◆ cart %d", len(m.cart)))
+		}
+		if i == 3 && len(m.queue) > 0 {
+			label += accentStyle.Render(fmt.Sprintf("  ⌖ %d queued", len(m.queue)))
 		}
 		if i == m.menu {
 			menu.WriteString(selStyle.Render(" ▸ "+it+" ") + strings.TrimPrefix(label, it) + "\n")
@@ -1421,7 +1400,7 @@ func (m model) viewSections() string {
 		b.WriteString(errStyle.Render(fmt.Sprintf("Switch %s to %s %s (%s)? Press Y to confirm, any other key cancels.", c.CourseCode, o.Slot, o.Venue, o.Faculty)))
 		return b.String()
 	}
-	help := "type filter  ctrl+w watch  ctrl+r reload  esc back"
+	help := "type filter  ctrl+w add-to-sniper  ctrl+r reload  esc back"
 	switch {
 	case m.secMod != nil:
 		help = "enter switch-now  " + help
@@ -1522,35 +1501,37 @@ func fmtStep(s OpStep) string {
 func (m model) viewSniper() string {
 	var b strings.Builder
 	running := m.sniper != nil && m.sniper.Running()
-	state := dimStyle.Render("○ idle")
 	if running {
-		state = m.spin.View() + accentStyle.Render(fmt.Sprintf(" hunting %d target(s)", len(m.sniper.Snipers)))
-	}
-	b.WriteString(header("Sniper", ""))
-	b.WriteString(state + "\n\n")
-	labels := []string{"Course", "Faculty", "Slot", "Lab slot", "Swap out"}
-	for i, in := range m.snipeIn {
-		p := "  "
-		if i == m.snipeFocus && !running {
-			p = accentStyle.Render("› ")
-		}
-		b.WriteString(fmt.Sprintf("%s%-9s %s\n", p, headerStyle.Render(labels[i]), in.View()))
-	}
-	if len(m.queue) > 0 {
-		b.WriteString("\n" + headerStyle.Render(fmt.Sprintf("Queue (%d)", len(m.queue))) + dimStyle.Render("  — ctrl+s hunts all of these plus the form, on one session") + "\n")
-		for i, t := range m.queue {
-			b.WriteString(fmt.Sprintf("  %d. %s\n", i+1, describeTarget(t)))
-		}
-	}
-	b.WriteString("\n" + dimStyle.Render("Course you hold → switches in place (never drops). Course you don't hold → watches read-only and registers on a seat. Swap out → drops that course only once the target seat + lab are confirmed (needs allow_drop; otherwise it just alerts).") + "\n")
-	b.WriteString(dimStyle.Render(fmt.Sprintf("poll %dms   ", m.cfg.PollMs)))
-	if running {
-		b.WriteString(keyHints("ctrl+x stop  esc stop"))
+		b.WriteString(header("Sniper", "x stop  esc stop"))
+		b.WriteString(m.spin.View() + accentStyle.Render(fmt.Sprintf(" hunting %d target(s) on one session", len(m.sniper.Snipers))) + "\n\n")
 	} else {
-		b.WriteString(keyHints("ctrl+s start  ctrl+a add-to-queue  ctrl+d clear-queue  tab next-field  esc back"))
+		b.WriteString(header("Sniper", "n add-from-Browse  enter start-all  ↑↓ move  d remove  c clear  esc back"))
 	}
-	b.WriteString("\n\n")
-	n := m.height - 16
+	var list strings.Builder
+	if len(m.queue) == 0 {
+		list.WriteString(dimStyle.Render("No targets yet.\n") +
+			"Press " + keyStyle.Render("n") + " → pick a category, course and section → press " + keyStyle.Render("w") + " to add it here.\n" +
+			dimStyle.Render("Add as many as you like (several sections of one course too: the first one won stops the rest)."))
+	}
+	for i, t := range m.queue {
+		label := firstNonEmpty(t.Label, t.SlotPref, "any section")
+		line := fmt.Sprintf("⌖ %-9s %s", t.CourseCode, label)
+		swap := ""
+		if t.SwapOut != "" {
+			swap = warnStyle.Render("  ⇄ gives up " + t.SwapOut)
+			if !m.cfg.AllowDrop {
+				swap += dimStyle.Render(" (alert only: drops off)")
+			}
+		}
+		if i == m.snipeCur && !running {
+			list.WriteString(selStyle.Render("▸ "+line) + swap + "\n")
+		} else {
+			list.WriteString("  " + line + swap + "\n")
+		}
+	}
+	b.WriteString(boxStyle.Render(strings.TrimRight(list.String(), "\n")) + "\n")
+	b.WriteString(dimStyle.Render(fmt.Sprintf("Watching is read-only (poll %dms). A course you don't hold is registered the moment a seat opens; one you hold is switched in place. A swap target drops its clashing course only after the seat and lab are re-confirmed.", m.cfg.PollMs)) + "\n\n")
+	n := m.height - 18 - len(m.queue)
 	if n < 6 {
 		n = 6
 	}

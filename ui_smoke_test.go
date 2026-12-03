@@ -17,6 +17,7 @@ func TestUISmoke(t *testing.T) {
 	m.cart = []cartItem{{Course: Course{CourseCode: "BCSE417L", Slot: "C2+TC2+L19+L20", Venue: "AB3-604", Faculty: "SK AYESHA"}, Replaces: []string{"BCSE419L", "BCSE419P"}}}
 	m.ttPreview = true
 	m.cats = builtinCategories()
+	m.queue = []SnipeTarget{{CourseCode: "BCSE417L", ClassID: "CH1", SlotPref: "C2+TC2", Label: "C2+TC2 · AB3-604 · SK AYESHA + lab L19+L20", SwapOut: "BCSE419L"}, {CourseCode: "BCSE417L", ClassID: "CH3", SlotPref: "C1+TC1", Label: "C1+TC1 · AB3-603 · RAJARAJESWARI S"}}
 	m.list = []ListedCourse{{CourseID: "CH_BCSE417L_00110", Code: "BCSE417L", Title: "Machine Vision", Type: "TH", Credits: "3.0", Coreq: "BCSE417P"}}
 	m.listCat = m.cats[0]
 	m.secCourse = Course{CourseCode: "BCSE417L", CourseTitle: "Machine Vision"}

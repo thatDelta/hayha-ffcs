@@ -312,15 +312,17 @@ func (m model) keyPicked(key string) (tea.Model, tea.Cmd) {
 		m.cart = append(m.cartWithout(item.Course.CourseCode), item)
 		m.secMsg = successStyle.Render(fmt.Sprintf("◆ added to cart (%d) — Timetable shows the preview", len(m.cart)))
 	case "w":
-		t := SnipeTarget{CourseCode: m.secCourse.CourseCode, CourseID: m.secCourse.CourseID, ClassID: th.ClassID, SlotPref: th.Slot}
+		t := SnipeTarget{CourseCode: m.secCourse.CourseCode, CourseID: m.secCourse.CourseID, ClassID: th.ClassID, SlotPref: th.Slot,
+			Label: th.Slot + " · " + th.Venue + " · " + th.Faculty}
 		if lab != nil {
-			t.LabSlotPref = splitSlot(lab.Slot)[0]
+			t.LabClassID, t.LabSlotPref = lab.ClassID, splitSlot(lab.Slot)[0]
+			t.Label += " + lab " + lab.Slot
 		}
 		if out := m.swapOutFor(th, lab); out != nil {
 			t.SwapOut = out.CourseCode
 		}
-		m.screen = screenSniper
-		return m.startSniperWith(t)
+		m.queueTarget(t)
+		m.secMsg = successStyle.Render(fmt.Sprintf("⌖ added to the sniper list (%d) — add more, then Sniper → enter starts them all", len(m.queue)))
 	}
 	return m, nil
 }
@@ -474,7 +476,7 @@ func (m model) viewPicked() string {
 		b.WriteString(errStyle.Render(fmt.Sprintf("Drop %s and take %s %s? It re-checks the seat first and restores %s if it fails. Y to confirm.", out.CourseCode, m.secCourse.CourseCode, pickSlots(th, lab), out.CourseCode)))
 		return b.String()
 	}
-	b.WriteString(keyHints("a add (no drop)  x swap (drops the clashing course)  w watch & auto-grab  c add to cart  ↑↓ lab  esc back"))
+	b.WriteString(keyHints("a add (no drop)  x swap (drops the clashing course)  w add-to-sniper  c add to cart  ↑↓ lab  esc back"))
 	return b.String()
 }
 
@@ -494,4 +496,14 @@ func trunc(s string, n int) string {
 		return string(r[:n-1]) + "…"
 	}
 	return s
+}
+
+// queueTarget adds t to the sniper list (same section twice is ignored).
+func (m *model) queueTarget(t SnipeTarget) {
+	for _, q := range m.queue {
+		if q.CourseCode == t.CourseCode && bareClassID(q.ClassID) == bareClassID(t.ClassID) && bareClassID(q.LabClassID) == bareClassID(t.LabClassID) {
+			return
+		}
+	}
+	m.queue = append(m.queue, t)
 }

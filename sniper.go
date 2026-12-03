@@ -29,7 +29,8 @@ type Sniper struct {
 	running atomic.Bool
 	stop    chan struct{}
 	once    sync.Once
-	tag     string // "[CODE] " prefix when part of a queue
+	tag     string        // "[CODE] " prefix when part of a queue
+	onWin   func(*Sniper) // squad: stop the other targets for the same course
 }
 
 func defaultCourseID(code string) string {
@@ -67,6 +68,9 @@ func (s *Sniper) finish(ok bool, format string, a ...any) {
 		lvl = "ok"
 	}
 	s.Events <- SniperEvent{At: time.Now(), Level: lvl, Msg: s.tag + fmt.Sprintf(format, a...), Done: true, Success: ok}
+	if ok && s.onWin != nil {
+		s.onWin(s)
+	}
 }
 
 func (s *Sniper) heldCourse() *Course {
@@ -286,7 +290,12 @@ func (s *Sniper) loopAdd() {
 			}
 			continue
 		}
-		labOK := func(l Section) bool { return s.clashKept(l.Slot, gone) == nil }
+		labOK := func(l Section) bool {
+			if s.t.LabClassID != "" && bareClassID(l.ClassID) != bareClassID(s.t.LabClassID) {
+				return false
+			}
+			return s.clashKept(l.Slot, gone) == nil
+		}
 		needSwap := out != nil && s.clashKept(hit.Slot, nil) != nil
 		if !needSwap && out != nil && p.needsLab() {
 			// theory fits beside the swap-out course; does a lab fit too?
@@ -331,7 +340,7 @@ func (s *Sniper) loopAdd() {
 		var res RegisterResult
 		var lab *Section
 		s.c.exclusive(func() {
-			res, lab, err = s.c.registerSection(p, *hit, "", s.t.LabSlotPref, func(l Section) bool { return s.clashKept(l.Slot, nil) == nil })
+			res, lab, err = s.c.registerSection(p, *hit, s.t.LabClassID, s.t.LabSlotPref, func(l Section) bool { return s.clashKept(l.Slot, nil) == nil })
 		})
 		if err == nil && res.OK && !res.Already {
 			extra := ""
@@ -402,9 +411,18 @@ func newSquad(c *Client, cfg Config, targets []SnipeTarget, held []Course) *Squa
 		s := newSniper(c, cfg, t, held)
 		s.Events = q.Events
 		if len(targets) > 1 {
-			s.tag = "[" + s.t.CourseCode + "] "
+			s.tag = "[" + strings.TrimSpace(s.t.CourseCode+" "+s.t.SlotPref) + "] "
 		}
 		q.Snipers = append(q.Snipers, s)
+	}
+	for _, s := range q.Snipers {
+		s.onWin = func(w *Sniper) {
+			for _, o := range q.Snipers {
+				if o != w && o.t.CourseCode == w.t.CourseCode && o.Running() {
+					o.Stop()
+				}
+			}
+		}
 	}
 	return q
 }
