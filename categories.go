@@ -54,7 +54,7 @@ func radioLabel(n *html.Node) string {
 		}
 	}
 	for p := n.Parent; p != nil; p = p.Parent {
-		if p.Type == html.ElementNode && (p.Data == "label" || p.Data == "tr" || p.Data == "li" || p.Data == "div" || p.Data == "td") {
+		if p.Type == html.ElementNode && (p.Data == "label" || p.Data == "p" || p.Data == "span" || p.Data == "tr" || p.Data == "li" || p.Data == "div" || p.Data == "td") {
 			if t := clean(nodeText(p)); t != "" {
 				return t
 			}

@@ -557,6 +557,9 @@ func init() {
 	// delete confirmation + category routes for the fake portal
 	extraRoutes = func(fp *fakePortal, w http.ResponseWriter, r *http.Request, path string) bool {
 		switch path {
+		case "/viewRegistrationOption":
+			fmt.Fprint(w, `<p><input type="radio" name="registrationOption" id="registrationOption0" value="DC"/> Discipline Core</p><p><input type="radio" name="registrationOption" id="registrationOption1" value="DE"/> Discipline Elective</p><p><input type="radio" name="registrationOption" id="registrationOption2" value="FCHSSM"/> Foundation Core - Humanities, Social Sciences and Management</p><p><input type="radio" name="registrationOption" id="registrationOption3" value="RR"/> Re - Registration</p>`)
+			return true
 		case "/processRegistrationOption":
 			fp.primed = r.Form.Get("registrationOption")
 			// live list: Proceed buttons carry the course id; DC lists the
@@ -719,5 +722,23 @@ func TestQuickPeek(t *testing.T) {
 	}
 	if err := (PeekOp{Held: h["BMGT102L"], Registered: all, Targets: op.Targets}).Run(c, func(OpStep) {}); err == nil {
 		t.Fatal("peek ran with drops off")
+	}
+}
+
+// registrationStart lands on the Progress Info page (no categories); the
+// list must come from viewRegistrationOption, so categories missing from the
+// built-in table (Discipline Elective) still show.
+func TestCategoriesFromHomePage(t *testing.T) {
+	_, c, _ := setup(t)
+	login(t, c)
+	cats := c.Categories()
+	found := false
+	for _, x := range cats {
+		if x.Code == "DE" && x.Label == "Discipline Elective" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("Discipline Elective missing: %+v", cats)
 	}
 }

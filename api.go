@@ -320,6 +320,16 @@ func (c *Client) enterRegistration() error {
 		return fmt.Errorf("%s: HTTP %d", c.ep.StartRegistration, status)
 	}
 	c.mainHTML = body
+	// registrationStart often lands on the "Progress Info" captcha page, not
+	// the category list. The portal's Home button (viewRegOption) loads the
+	// list with viewRegistrationOption; read-only navigation.
+	if len(parseCategories(body)) == 0 {
+		if b, st, err := c.raw(http.MethodPost, "viewRegistrationOption", url.Values{multipartKey: nil, "": {""}}); err == nil && st < 400 && !isLoginPage(b) && len(parseCategories(b)) > 0 {
+			c.mainHTML = b
+		} else {
+			c.logf("category list not found after login; using the built-in list")
+		}
+	}
 	return nil
 }
 
