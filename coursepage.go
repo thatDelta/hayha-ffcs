@@ -48,6 +48,7 @@ func parseCoursePage(body string) *CoursePage {
 		p.Info = m[1]
 	}
 	doc := parseHTML(body)
+	facs := facultyByRow(doc)
 	walk(doc, func(n *html.Node) bool {
 		if n.Type != html.ElementNode {
 			return true
@@ -70,7 +71,7 @@ func parseCoursePage(body string) *CoursePage {
 					p.Hidden["CourseOption"] = val
 				}
 			case name == "classnbr1" || name == "classnbr2":
-				s := sectionFromRadio(n)
+				s := sectionFromRadio(n, facs)
 				if name == "classnbr1" {
 					p.Theory = append(p.Theory, s)
 				} else {
@@ -107,7 +108,7 @@ func parseCoursePage(body string) *CoursePage {
 	return p
 }
 
-func sectionFromRadio(n *html.Node) Section {
+func sectionFromRadio(n *html.Node, facs map[*html.Node]string) Section {
 	s := Section{
 		ClassID: attr(n, "value"), // keep the "GEN/" prefix: the portal expects it
 		ERP:     attr(n, "data-parameter2"),
@@ -137,14 +138,20 @@ func sectionFromRadio(n *html.Node) Section {
 					cells = append(cells, nodeText(c))
 				}
 			}
-			// live layout: [radio+seats] [Slot] [Venue] [Faculty]
 			row := strings.Join(cells, " | ")
 			s.Slot = findSlot(row)
 			s.Venue = reVenue.FindString(row)
-			if len(cells) >= 4 {
-				s.Faculty = cells[len(cells)-1]
+			// the column headed "Faculty" when there is one; otherwise the
+			// cell that reads like a name (not seats, slot, venue or clash)
+			if f, ok := facs[tr]; ok && looksLikeName(f) {
+				s.Faculty = f
 			} else {
-				s.Faculty = guessFaculty(cells)
+				for i := len(cells) - 1; i >= 0; i-- {
+					if c := clean(cells[i]); looksLikeName(c) && c != s.Venue {
+						s.Faculty = c
+						break
+					}
+				}
 			}
 			if !s.SeatsKnown && strings.Contains(strings.ToLower(row), "full") {
 				s.SeatsKnown = true
