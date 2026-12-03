@@ -126,6 +126,9 @@ func (op DropOp) Run(c *Client, emit func(OpStep)) error {
 	if lab != nil {
 		labClass = bareClassID(lab.ClassIDs[0])
 		plan += fmt.Sprintf(" + lab %s class %s (%s)", lab.CourseCode, labClass, lab.Slot)
+	} else if l := embeddedLab(th); l != "" {
+		labClass = l
+		plan += " + its embedded lab class " + l
 	}
 	if op.DryRun {
 		emit(OpStep{Step: "preflight", Status: "ok", Detail: plan})
@@ -311,6 +314,14 @@ func verifyHeld(c *Client, th Course, classID string, lab *Course, labClass stri
 	ws := []want{{th.CourseCode, classID}}
 	if lab != nil {
 		ws = append(ws, want{lab.CourseCode, labClass})
+	}
+	if lab == nil && labClass != "" { // embedded lab: same course, second class
+		for _, cr := range courses {
+			if cr.CourseCode == th.CourseCode && embeddedLab(cr) != labClass {
+				emit(OpStep{Step: "verify", Status: "warn", Detail: th.CourseCode + " lab is in a different class: " + embeddedLab(cr), Took: time.Since(t)})
+				return nil
+			}
+		}
 	}
 	for _, w := range ws {
 		found, same, got := check(w.code, w.class)

@@ -150,3 +150,26 @@ func TestDiscoverSafety(t *testing.T) {
 		}
 	}
 }
+
+func TestParseRegisteredEmbedded(t *testing.T) {
+	row := func(code, title, class, venue, slot, typ string) string {
+		return `<tr><td>` + code + ` -` + title + `</td><td>4.0</td><td>Discipline Core</td><td>Regular</td><td>` + class + ` - 50001 - ` + venue + `</td><td>` + slot + `</td><td>PROF X - 50001</td><td>Registered and Approved</td>
+<td><button data-parameter1="` + class + `/CH_` + code + `_00100/` + typ + `" onclick="javascript: editRegisteredSlots(this.getAttribute('data-parameter1'), this)">Modify</button></td>
+<td><button data-parameter1="CH_` + code + `_00100" onclick="javascript:processDeleteCourseRegistration( this.getAttribute('data-parameter1'), this)">Delete</button></td></tr>`
+	}
+	body := `<table><tr><th>Course Details</th><th>Credit</th><th>Course Category</th><th>Course Option</th><th>Class Detail</th><th>Slot</th><th>Faculty</th><th>Status</th><th>Modify</th><th>Delete</th></tr>` +
+		row("BECE204E", "Microprocessors - Embedded Theory", "CH2026279911111", "AB1-701", "A1+TA1", "ETH") +
+		row("BECE204E", "Microprocessors - Embedded Lab", "CH2026279922222", "AB1-208", "L31+L32", "ELA") +
+		row("BMGT102L", "HRM - Theory Only", "CH2026279933333", "AB3-503", "E2+TE2", "TH") + `</table>`
+	cs := parseRegistered(body)
+	if len(cs) != 2 {
+		t.Fatalf("want 2 courses, got %d: %+v", len(cs), cs)
+	}
+	e := cs[0]
+	if e.CourseCode != "BECE204E" || e.Slot != "A1+TA1+L31+L32" || e.CourseType != "ETH" {
+		t.Fatalf("embedded course merged wrong: %+v", e)
+	}
+	if len(e.ClassIDs) != 2 || bareClassID(e.ClassIDs[0]) != "CH2026279911111" || embeddedLab(e) != "CH2026279922222" {
+		t.Fatalf("class ids: %v", e.ClassIDs)
+	}
+}

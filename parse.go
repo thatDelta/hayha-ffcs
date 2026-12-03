@@ -247,8 +247,23 @@ func parseRegistered(body string) []Course {
 			if c.CourseCat == "" {
 				c.CourseCat = cell(r, hdr, "cat")
 			}
-			if c.Slot == "" {
-				c.Slot = firstNonEmpty(findSlot(cell(r, hdr, "slot")))
+			// Embedded theory+lab courses have two rows with the same code (theory
+			// and lab): merge them into one course whose slot holds both parts
+			// and whose ClassIDs are [theory, lab].
+			rowSlot := findSlot(cell(r, hdr, "slot"))
+			if rowSlot == "" {
+				rowSlot = findSlot(cell(r, hdr, "class"))
+			}
+			labRow := isLabSlot(rowSlot)
+			switch {
+			case c.Slot == "":
+				c.Slot = rowSlot
+			case rowSlot != "" && !strings.Contains("+"+c.Slot+"+", "+"+rowSlot+"+"):
+				if labRow {
+					c.Slot += "+" + rowSlot
+				} else {
+					c.Slot = rowSlot + "+" + c.Slot
+				}
 			}
 			if c.Venue == "" {
 				c.Venue = firstNonEmpty(reVenue.FindString(cell(r, hdr, "venue")), cell(r, hdr, "venue"))
@@ -259,11 +274,17 @@ func parseRegistered(body string) []Course {
 			if c.CourseID == "" {
 				c.CourseID = reCourseID.FindString(raw)
 			}
-			c.ClassIDs = uniq(append(c.ClassIDs, reClassID.FindAllString(raw, -1)...))
+			if ids := reClassID.FindAllString(raw, -1); labRow || len(c.ClassIDs) == 0 {
+				c.ClassIDs = uniq(append(c.ClassIDs, ids...))
+			} else {
+				c.ClassIDs = uniq(append(ids, c.ClassIDs...)) // theory class first
+			}
 			// View/Modify layout: Modify button carries "classId/courseId/TYPE",
 			// "Class Detail" is "classId - ERP - venue", Faculty is "NAME - ERP".
 			if m := reModifyParam.FindStringSubmatch(raw); m != nil {
-				c.CourseType = m[3]
+				if c.CourseType == "" || !labRow {
+					c.CourseType = m[3]
+				}
 				if c.CourseID == "" {
 					c.CourseID = m[2]
 				}
@@ -503,4 +524,22 @@ func extractAlert(body string) string {
 		return true
 	})
 	return msg
+}
+
+// isLabSlot: "L31+L32" (lab grid) vs "A1+TA1" (theory grid).
+func isLabSlot(slot string) bool {
+	p := splitSlot(slot)
+	if len(p) == 0 {
+		return false
+	}
+	_, lab := slotCells(p[0])
+	return lab
+}
+
+// embeddedLab returns the lab class of an embedded course (ClassIDs[1]).
+func embeddedLab(c Course) string {
+	if len(c.ClassIDs) > 1 {
+		return bareClassID(c.ClassIDs[1])
+	}
+	return ""
 }

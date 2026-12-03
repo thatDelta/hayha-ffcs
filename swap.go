@@ -39,6 +39,8 @@ func (op SwapOp) Run(c *Client, emit func(OpStep)) error {
 	outClass, outLabClass := bareClassID(outTh.ClassIDs[0]), ""
 	if outLab != nil {
 		outLabClass = bareClassID(outLab.ClassIDs[0])
+	} else {
+		outLabClass = embeddedLab(outTh)
 	}
 
 	c.Gate.Lock()

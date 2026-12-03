@@ -562,6 +562,17 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.screen == screenReset && m.resetStage == 3 {
 		return m, nil
 	}
+	// D toggles drops anywhere without a text box to type in.
+	if key == "D" {
+		switch m.screen {
+		case screenHome, screenCourses, screenTimetable, screenReset, screenBrowseCats, screenLog:
+			return m.toggleDrops()
+		case screenSniper:
+			if m.sniper == nil || !m.sniper.Running() {
+				return m.toggleDrops()
+			}
+		}
+	}
 
 	switch m.screen {
 	case screenLogin:
