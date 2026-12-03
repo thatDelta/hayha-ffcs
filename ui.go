@@ -71,11 +71,11 @@ type coursesMsg struct {
 // sectionsMsg: a course's choosable sections — via Modify (held) or the
 // course page (not held).
 type sectionsMsg struct {
-	course Course
-	held   bool
-	mod    *ModifyPage
-	page   *CoursePage
-	err    error
+	course   Course
+	held     bool
+	mod      *ModifyPage
+	page     *CoursePage
+	err      error
 	peekedAt time.Time // non-zero: sections from a quick-peek, not live
 }
 type switchMsg struct {

@@ -2,9 +2,11 @@ package main
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,7 +39,9 @@ type fakePortal struct {
 	lastDelID   string
 	pageCalls   int // processCourseRegistration requests
 	updateCalls int
-	rrOnly      map[string]bool // course page only loads with "RR" selected
+	openPage    string            // course page the session has open
+	outOfOrder  int               // theory selects sent out of sequence
+	rrOnly      map[string]bool   // course page only loads with "RR" selected
 	creditsBy   map[string]string // course code -> held code whose credits block its page
 }
 
@@ -123,7 +127,11 @@ func (fp *fakePortal) coursePage(code string) string {
 	b.WriteString(`<input type="hidden" id="crSubCourseOption" value=""/><input type="hidden" id="crSubCourseType" value=""/><input type="hidden" id="crSubCourseDate" value=""/>`)
 	fmt.Fprintf(&b, `<input type="hidden" id="courseCodehid" value="%s"/><input type="hidden" id="courseTypehid" value="TH"/><input type="hidden" id="courseIdhid" value="CH_%s_00100"/>`, code, code)
 	b.WriteString(`<input type="hidden" id="page" value="1"/><input type="hidden" id="searchType" value="0"/><input type="hidden" id="epjSlotFlag" value="2"/><input type="hidden" id="searchVal" value="NONE"/>`)
-	b.WriteString(`<input type="hidden" name="courseType" id="courseType" value="TH"/><input type="hidden" id="crCourseStatus" value="2"/>`)
+	if coreqOf[code] != "" {
+		b.WriteString(`<input type="hidden" name="courseType" id="courseType" value="TH"/><input type="hidden" name="courseType" value="LO"/><input type="hidden" id="crCourseStatus" value="1"/>`)
+	} else {
+		b.WriteString(`<input type="hidden" name="courseType" id="courseType" value="TH"/><input type="hidden" id="crCourseStatus" value="2"/>`)
+	}
 	b.WriteString(`<input type="hidden" id="crCourseCode" value=""/><input type="hidden" id="crCourseType" value=""/><input type="hidden" id="crCourseId" value=""/>`)
 	b.WriteString(`<table><tr><th></th><th>Slot</th><th>Venue</th><th>Faculty</th></tr>`)
 	for _, s := range secs {
@@ -256,9 +264,41 @@ func (fp *fakePortal) serveApp(w http.ResponseWriter, r *http.Request, path stri
 			fmt.Fprint(w, `<html><body>no sections</body></html>`)
 			return
 		}
+		if _, held := fp.held[code]; !held {
+			fp.openPage = r.Form.Get("courseId")
+		}
 		fmt.Fprint(w, fp.coursePage(code))
+	case "/viewCorrespondingCourse":
+		cid := r.Form.Get("courseId")
+		code := strings.TrimSuffix(strings.TrimPrefix(cid, "CH_"), "_00100")
+		if fp.openPage != cid {
+			fp.outOfOrder++
+			fmt.Fprint(w, `<!DOCTYPE html><html><body><script>var flag1 = 1; if (flag1==1) { document.location.href= url+"/SessionTimedOut"; }</script></body></html>`)
+			return
+		}
+		page := fp.coursePage(code)
+		for _, s := range fakeCatalog[coreqOf[code]] {
+			page += fmt.Sprintf(`<table><tr><td><input type="radio" name="classnbr2" id="classnbr2" value="GEN/%s"> <span>%d</span></td><td>%s</td><td>%s</td><td>%s</td></tr></table><input type="hidden" id="clashSlots2" value="%s"/>`, s.id, fp.seats[s.id], s.slot, s.venue, s.fac, s.clash)
+		}
+		fmt.Fprint(w, page)
 	case "/processRegisterCourse":
 		code := r.Form.Get("courseCode")
+		if lab := coreqOf[code]; lab != "" {
+			parts := strings.Split(strings.TrimSuffix(r.Form.Get("ClassID"), ","), ",")
+			if r.Form.Get("clArr") != "TH,LO" || len(parts) != 2 || fp.openPage != r.Form.Get("courseId") {
+				fp.badForms = append(fp.badForms, "coreq register "+r.Form.Encode())
+				fmt.Fprint(w, `<script>var infoMessage = "Invalid request";</script>`)
+				return
+			}
+			if _, ok := fp.held[code]; ok {
+				fmt.Fprint(w, `<script>var infoMessage = "You had already registered this course.";</script>`)
+				return
+			}
+			fp.held[code] = strings.TrimPrefix(parts[0], "GEN/")
+			fp.held[lab] = strings.TrimPrefix(parts[1], "GEN/")
+			fmt.Fprint(w, `<script>var infoMessage = "Selected Course Successfully Registered";</script>`)
+			return
+		}
 		want := map[string]string{"courseCat": "undefined", "courseOption": "RGR", "courseType": "TH", "subCourseOption": "", "subCourseDate": "", "crSubCourseOption": "[object HTMLInputElement]",
 			"courseId": "CH_" + code + "_00100", "clArr": "TH", "searchVal": "NONE", "null": "null"}
 		for k, v := range want {
@@ -329,6 +369,9 @@ func (fp *fakePortal) serveApp(w http.ResponseWriter, r *http.Request, path stri
 		if id, ok := fp.held[code]; ok {
 			delete(fp.held, code)
 			fp.seats[id]++
+		}
+		if lab := coreqOf[code]; lab != "" {
+			delete(fp.held, lab)
 		}
 		fmt.Fprint(w, `<script>var infoMessage = "Selected course successfully deleted.";</script>`)
 	default:
@@ -562,6 +605,7 @@ func init() {
 			return true
 		case "/processRegistrationOption":
 			fp.primed = r.Form.Get("registrationOption")
+			fp.openPage = ""
 			// live list: Proceed buttons carry the course id; DC lists the
 			// catalog, other categories are empty, pages past 1 repeat page 1
 			var b strings.Builder
@@ -740,5 +784,48 @@ func TestCategoriesFromHomePage(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("Discipline Elective missing: %+v", cats)
+	}
+}
+
+var coreqOf = map[string]string{"BCSE307L": "BCSE307P"}
+
+// Theory+lab reset in the portal's real order: drop → course page → theory
+// select → register theory+lab. The fake answers any out-of-order theory
+// select with the live "SessionTimedOut" stub; the tool must never send one,
+// and must never mistake it for a logout.
+func TestResetCoreqOrder(t *testing.T) {
+	fp, c, _ := setup(t)
+	t.Setenv("HOME", t.TempDir())
+	login(t, c)
+	logins := fp.logins
+	h := heldMap(t, c)
+	var all []Course
+	for _, v := range h {
+		all = append(all, v)
+	}
+	var steps []OpStep
+	err := (DropOp{Held: h["BCSE307L"], Registered: all, AllowDrop: true}).Run(c, func(s OpStep) { steps = append(steps, s) })
+	for _, s := range steps {
+		t.Logf("%-10s %-6s %s", s.Step, s.Status, s.Detail)
+	}
+	if err != nil {
+		t.Fatalf("reset failed: %v", err)
+	}
+	if fp.held["BCSE307L"] != "CH2026279901842" || fp.held["BCSE307P"] != "CH2026279901850" {
+		t.Fatalf("not restored: %v", fp.held)
+	}
+	if fp.outOfOrder != 0 || fp.logins != logins || len(fp.badForms) > 0 {
+		t.Fatalf("outOfOrder=%d relogins=%d bad=%v", fp.outOfOrder, fp.logins-logins, fp.badForms)
+	}
+}
+
+// The live stub must not be treated as a logout when the session is alive.
+func TestTimeoutStubIsNotLogout(t *testing.T) {
+	fp, c, _ := setup(t)
+	login(t, c)
+	logins := fp.logins
+	_, err := c.Post("viewCorrespondingCourse", url.Values{"courseId": {"CH_BCSE303L_00100"}})
+	if !errors.Is(err, errOutOfOrder) || fp.logins != logins {
+		t.Fatalf("err=%v relogins=%d", err, fp.logins-logins)
 	}
 }

@@ -24,6 +24,7 @@ func (c *Client) listCategory(code string, page int) (string, error) {
 		return body, err
 	}
 	c.curCat = code
+	c.curPage = "" // a category list replaces the open course page
 	if c.catOf == nil {
 		c.catOf = map[string]string{}
 	}

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -79,7 +78,7 @@ type DropOp struct {
 	// AfterDrop runs once the portal confirms the drop, before the re-add
 	// (quick-peek reads blocked course pages here). Keep it short: the seat
 	// is open while it runs.
-	AfterDrop func(emit func(OpStep))
+	AfterDrop  func(emit func(OpStep))
 	Held       Course
 	Registered []Course
 	AllowDrop  bool
@@ -149,15 +148,6 @@ func (op DropOp) Run(c *Client, emit func(OpStep)) error {
 	emit(OpStep{Step: "snapshot", Status: "ok", Detail: snap})
 	emit(OpStep{Step: "preflight", Status: "ok", Detail: plan})
 
-	// Fast path: select your theory directly (the radio's parameters are
-	// courseId, faculty ERP, TH, classId, page — all on View/Modify) and
-	// build the register request BEFORE dropping, if the portal shows it
-	// while you hold the course.
-	pre, preURL := prebuildRegister(c, th, classID, labClass)
-	if pre != nil {
-		emit(OpStep{Step: "prebuild", Status: "ok", Detail: "register request ready before the drop"})
-	}
-
 	dropped, err := dropCourse(c, th, emit)
 	if err != nil {
 		return err
@@ -168,26 +158,10 @@ func (op DropOp) Run(c *Client, emit func(OpStep)) error {
 	}
 	t1 := time.Now()
 	if dropped {
-		if pre != nil {
-			res, err := c.RegisterForm(preURL, pre)
-			if err == nil && res.OK && !res.Already {
-				emit(OpStep{Step: "re-add", Status: "ok", Detail: res.Msg + " (prebuilt)", Took: time.Since(t1)})
-				return verifyHeld(c, th, classID, lab, labClass, emit)
-			}
-			emit(OpStep{Step: "re-add", Status: "warn", Detail: "prebuilt request not accepted (" + errMsg(res, err) + ")", Took: time.Since(t1)})
-		}
-		// select the theory now (no course-page reload) and register
-		if p, lab2 := selectDirect(c, th, classID, labClass); p != nil {
-			if sec := p.FindClass(classID); sec != nil {
-				res, err := c.RegisterForm(firstNonEmpty(p.RegisterURL, c.ep.Register), p.RegisterForm(*sec, lab2))
-				if err == nil && res.OK && !res.Already {
-					emit(OpStep{Step: "re-add", Status: "ok", Detail: res.Msg + " (direct select)", Took: time.Since(t1)})
-					return verifyHeld(c, th, classID, lab, labClass, emit)
-				}
-				emit(OpStep{Step: "re-add", Status: "warn", Detail: "direct select not accepted (" + errMsg(res, err) + ")", Took: time.Since(t1)})
-			}
-		}
-		if cp, saved, ok := c.loadForm(th.CourseID); ok {
+		// theory-only: send the cached register straight after the drop.
+		// Theory+lab must reload the page and select the theory first
+		// (the portal refuses the theory select out of sequence).
+		if cp, saved, ok := c.loadForm(th.CourseID); ok && !cp.needsLab() && labClass == "" {
 			res, _, err := c.registerSection(cp, cachedSection(cp, classID), labClass, "", nil)
 			if err == nil && res.OK && !res.Already {
 				emit(OpStep{Step: "re-add", Status: "ok", Detail: res.Msg + " (cached form from " + saved.Format("Jan 2 15:04") + ")", Took: time.Since(t1)})
@@ -276,7 +250,9 @@ func reAdd(c *Client, th Course, classID, labClass string, deadline time.Time) (
 	hidden := 0
 	last := "timed out"
 	cands := c.categoryCandidates()
-	fails := 0
+	home := firstNonEmpty(c.categoryOf(th.CourseID), categoryFor(th.CourseCat, c.Categories()))
+	firstFail := time.Time{}
+	rot := 0
 	for attempt := 1; time.Now().Before(deadline); attempt++ {
 		p, err := c.CoursePage(th.CourseID)
 		if errors.Is(err, ErrSectionsHidden) {
@@ -288,13 +264,23 @@ func reAdd(c *Client, th Course, classID, labClass string, deadline time.Time) (
 		}
 		if err != nil {
 			last = err.Error()
-			// not found under this category (Re-registration courses are
-			// listed under RR): after 2 misses, try the next category
-			if fails++; fails >= 2 && len(cands) > 0 {
-				next := cands[(fails-2)%len(cands)]
-				c.setCategoryOf(th.CourseID, next)
-				last += " (trying category " + next + ")"
-				continue
+			// The page can take a moment to reappear after a drop, so keep
+			// retrying the course's own category. Only after 1.5 s of misses
+			// try other categories (Re-registration first), alternating with
+			// the original so a slow page is never abandoned.
+			if firstFail.IsZero() {
+				firstFail = time.Now()
+			}
+			if time.Since(firstFail) > 1500*time.Millisecond && len(cands) > 0 {
+				next := home
+				if rot%2 == 0 {
+					next = cands[(rot/2)%len(cands)]
+				}
+				rot++
+				if next != "" {
+					c.setCategoryOf(th.CourseID, next)
+					last += " (trying category " + next + ")"
+				}
 			}
 			time.Sleep(30 * time.Millisecond)
 			continue
@@ -359,46 +345,6 @@ func verifyHeld(c *Client, th Course, classID string, lab *Course, labClass stri
 	}
 	emit(OpStep{Step: "verify", Status: "ok", Detail: th.CourseCode + " registered in the same class (" + th.Slot + ")" + map[bool]string{true: " with its lab", false: ""}[lab != nil], Took: time.Since(t)})
 	return nil
-}
-
-// theoryRadio rebuilds the theory radio's parameters from View/Modify data:
-// data-parameter1..5 = courseId, faculty ERP, TH, classId, page (verified on
-// the live course page, 2026-12-03).
-func theoryRadio(th Course, classID string) Section {
-	return Section{ClassID: "GEN/" + classID, ERP: th.ERP, Attrs: map[string]string{
-		"data-parameter1": th.CourseID, "data-parameter2": th.ERP,
-		"data-parameter3": "TH", "data-parameter4": classID, "data-parameter5": "1",
-	}}
-}
-
-// selectDirect selects your theory without loading the course page and
-// returns that page (plus your lab on it, for theory+lab courses). nil when
-// the portal didn't show the class (e.g. hidden because you hold it).
-func selectDirect(c *Client, th Course, classID, labClass string) (*CoursePage, *Section) {
-	if th.ERP == "" || th.CourseID == "" {
-		return nil, nil
-	}
-	p, err := c.SelectTheory(theoryRadio(th, classID))
-	if err != nil || p.FindClass(classID) == nil || p.RegisterURL == "" {
-		return nil, nil
-	}
-	if labClass == "" {
-		return p, nil
-	}
-	l := pickLab(p, labClass, "", nil)
-	if l == nil {
-		return nil, nil
-	}
-	return p, l
-}
-
-func prebuildRegister(c *Client, th Course, classID, labClass string) (url.Values, string) {
-	p, lab := selectDirect(c, th, classID, labClass)
-	if p == nil {
-		return nil, ""
-	}
-	sec := p.FindClass(classID)
-	return p.RegisterForm(*sec, lab), firstNonEmpty(p.RegisterURL, c.ep.Register)
 }
 
 // ResetCourse resets attendance on one course with the gentlest method that

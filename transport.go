@@ -82,7 +82,7 @@ func verifyWithAIA(cs tls.ConnectionState) error {
 // connections are reused so each poll costs one round trip, not a handshake.
 func newTransport() *http.Transport {
 	return &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
+		Proxy:       http.ProxyFromEnvironment,
 		DialContext: fallbackDial,
 		TLSClientConfig: &tls.Config{
 			// Chain verification is done manually (with AIA completion) in

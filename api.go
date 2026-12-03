@@ -51,9 +51,10 @@ type Client struct {
 	Gate sync.RWMutex
 
 	// category navigation (navcat.go)
-	navMu  sync.Mutex
-	curCat string
-	catOf  map[string]string
+	navMu   sync.Mutex
+	curCat  string
+	curPage string // course whose page the portal has open (for viewCorrespondingCourse)
+	catOf   map[string]string
 }
 
 func newClient(ep Endpoints, logf func(string, ...any)) *Client {
@@ -176,6 +177,12 @@ func (c *Client) Post(endpoint string, form url.Values) (string, error) {
 	body, status, err := c.raw(http.MethodPost, endpoint, form)
 	if err != nil {
 		return "", err
+	}
+	if isTimeoutStub(body) {
+		if c.sessionAlive() {
+			return body, errOutOfOrder
+		}
+		body = `id="studLogin"` // really expired: fall through to the re-login
 	}
 	if isLoginPage(body) {
 		c.loggedIn = false
@@ -443,9 +450,16 @@ var ErrSectionsHidden = errors.New("portal hides sections for a course you alrea
 // CoursePage loads a course's registration page (what "Proceed" does).
 func (c *Client) CoursePage(courseID string) (*CoursePage, error) {
 	c.navMu.Lock()
+	defer c.navMu.Unlock()
+	return c.coursePageLocked(courseID)
+}
+
+// coursePageLocked loads a course page; callers hold navMu.
+func (c *Client) coursePageLocked(courseID string) (*CoursePage, error) {
 	if cat := c.catOf[courseID]; cat != "" && cat != c.curCat {
 		_, _ = c.listCategory(cat, 1) // re-select the category that lists it
 	}
+	c.curPage = ""
 	body, err := c.Post(c.ep.Sections, url.Values{
 		"courseId":   {courseID},
 		"page":       {"1"},
@@ -453,7 +467,6 @@ func (c *Client) CoursePage(courseID string) (*CoursePage, error) {
 		"searchVal":  {"NONE"},
 		"null":       {"null"},
 	})
-	c.navMu.Unlock()
 	if err != nil {
 		return nil, err
 	}
@@ -467,6 +480,7 @@ func (c *Client) CoursePage(courseID string) (*CoursePage, error) {
 		}
 		return p, errors.New("no sections on course page (wrong courseId?)")
 	}
+	c.curPage = courseID
 	c.saveForm(courseID, p)
 	return p, nil
 }

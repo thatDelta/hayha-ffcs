@@ -23,8 +23,16 @@ func (c *Client) SelectTheory(theory Section) (*CoursePage, error) {
 		return nil, errors.New("theory section has no selection data")
 	}
 	c.navMu.Lock()
-	if cat := c.catOf[a["data-parameter1"]]; cat != "" && cat != c.curCat {
-		_, _ = c.listCategory(cat, 1)
+	// the portal only accepts this right after the course's own page
+	if c.curPage != a["data-parameter1"] {
+		p, err := c.coursePageLocked(a["data-parameter1"])
+		if err != nil {
+			c.navMu.Unlock()
+			return p, err // e.g. ErrSectionsHidden: you hold it, nothing to select
+		}
+		if fresh := p.FindClass(a["data-parameter4"]); fresh != nil {
+			a = fresh.Attrs
+		}
 	}
 	body, err := c.Post(c.ep.LabSections, url.Values{
 		"courseId":          {a["data-parameter1"]},
