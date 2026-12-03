@@ -8,7 +8,25 @@ It talks to the portal directly over HTTP, with no browser, and solves the login
 
 Built with Go + [Bubble Tea](https://github.com/charmbracelet/bubbletea). Single static binary, no CGo.
 
-## Build
+## Install
+
+Needs Go 1.22+ (no C compiler):
+
+```bash
+# Linux / macOS
+CGO_ENABLED=0 go install github.com/thatDelta/hayha-ffcs@latest
+hayha-ffcs
+```
+
+```powershell
+# Windows (PowerShell)
+$env:CGO_ENABLED=0; go install github.com/thatDelta/hayha-ffcs@latest
+hayha-ffcs
+```
+
+The binary goes to `$(go env GOPATH)/bin`; add that to your PATH if `hayha-ffcs` isn't found. Update with the same command.
+
+## Build from source
 
 ```bash
 CGO_ENABLED=0 go build -o hayha-ffcs .
