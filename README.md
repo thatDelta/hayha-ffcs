@@ -1,86 +1,81 @@
-# vtop-sniper
+# hayha-ffcs
 
-Fast TUI tool for VIT Chennai VTOP Add/Drop registration — snipe course vacancies, manage attendance resets, and view your timetable.
+Named after Simo Häyhä, the sniper.
 
-Built with Go + [Bubble Tea](https://github.com/charmbracelet/bubbletea).
+Terminal tool for VIT Chennai's VTOP **Add/Drop** portal (`vtopregcc.vit.ac.in/AddDrop`).
+It switches sections in place, snipes course vacancies and reset attendance, and shows your timetable.
+It talks to the portal directly over HTTP, with no browser, and solves the login captcha itself.
 
-## Install
+Built with Go + [Bubble Tea](https://github.com/charmbracelet/bubbletea). Single static binary, no CGo.
 
-```bash
-go install github.com/thatDelta/vtop-sniper@latest
-```
-
-Or build from source (requires Go 1.24+):
+## Build
 
 ```bash
-git clone https://github.com/thatDelta/vtop-sniper
-cd vtop-sniper
-CGO_ENABLED=0 go build -o vtop-sniper .
+CGO_ENABLED=0 go build -o hayha-ffcs .
 ```
 
-## Usage
+## Run
 
 ```bash
-./vtop-sniper              # launch TUI
-./vtop-sniper --debug      # HTTP debug log → vtop-debug.log
+./hayha-ffcs                     # TUI
+./hayha-ffcs --demo              # TUI on offline sample data (nothing sent)
+./hayha-ffcs --discover out-dir  # log in, save read-only pages + endpoint list, exit
+./hayha-ffcs --debug             # log every request to vtop-debug.log (password redacted)
 ```
 
-**Env vars** (avoid storing password in config):
-```bash
-VTOP_USER=YOURNICKNAME VTOP_PASS=yourpassword ./vtop-sniper
-```
+Credentials: `VTOP_USER` / `VTOP_PASS` env vars, or the login screen. With both set, it logs in by itself.
 
-## Config
+> VTOP allows one session per account. Logging in with the tool signs your browser out, and the other way round.
 
-`~/.vtop-sniper.json` is auto-created. Example:
+## Protocol (verified on the live AddDrop portal)
 
-```json
-{
-  "username": "YOURNICKNAME",
-  "password": "",
-  "poll_ms": 300,
-  "debug_log": false,
-  "targets": [
-    {
-      "course_code": "BCSE332L",
-      "slot_name": "A1",
-      "faculty_pref": "AYESHA"
-    }
-  ]
-}
-```
+Read from the portal's own page scripts in a logged-in session. Nothing was submitted.
 
-Leave `password` empty and use `VTOP_PASS` env var instead.
+| Step | Request |
+|---|---|
+| after login | `doBackGroundProcess` (multipart), then `registrationStart` |
+| your courses | `modifySlots` ("View / Modify"). The Delete button carries `courseId`. The Modify button carries `classId/courseId/TYPE` |
+| course sections | `processCourseRegistration` `courseId, page=1, searchType=0, searchVal=NONE`. Radios `classnbr1` = `GEN/<classId>` with `<span>seats</span>`. Hidden `clashSlots1`. Hidden fields for everything else. **Hidden for courses you hold** |
+| register | `processRegisterCourse`, rebuilt exactly like the page's `registerCourse()`. That includes `courseCat=undefined` and clashSlot = the *first* `#clashSlots1` + "," |
+| in-place change | `editRegisteredSlots` → `UpdateRegisteredSlots` (`newCourseDetail, oldClassId, mailOTP` taken from the page, `gCourseType, courseOption1`) |
 
-## Screens
+## Sections & in-place modify (My Courses → `s`)
 
-| Screen | Key | Description |
-|--------|-----|-------------|
-| Login | Tab/Enter | Enter credentials + captcha (auto-solved if tesseract installed) |
-| Home | ↑↓/jk + Enter | Main menu |
-| Timetable | — | Visual slot grid with your courses highlighted |
-| My Courses | r | List of registered courses |
-| Sniper | s/x | Configure and start/stop course sniping |
-| Attendance Reset | y/n | Drop + re-add same day for attendance reset |
+For a course you hold that the portal lets you modify (e.g. soft skills):
+- every section is listed with live seats. Sections in **your current slot come first**, and anything that clashes with your timetable is labelled with the course it clashes with
+- type to filter by slot (`F2`) or by faculty/venue text
+- `enter` → `Y` switches now via the portal's own Update. It's a single atomic request, so you keep your seat until the switch succeeds. The result is verified on View/Modify.
+- `ctrl+w` watches that section and switches the moment it has a seat
 
-**Captcha**: auto-solved via `tesseract` if installed (`sudo apt install tesseract-ocr`). Falls back to ASCII display + manual entry.
+The portal refuses Modify for theory/lab co-requisite pairs ("delete and enroll again").
 
 ## Sniper
 
-Polls every `poll_ms` milliseconds for a vacancy in the target slot. As soon as one appears, registers instantly — no browser delay.
+It picks the mode automatically and never drops anything:
+- **course you hold** → polls the Modify screen and switches in place (slot filter defaults to your current slot)
+- **course you don't hold** → polls its sections and registers with the browser-identical request. Clashing sections are skipped.
 
-Set `faculty_pref` to match a partial faculty name (e.g. `"AYESHA"` matches `"SK AYESHA"`). Leave empty to grab any faculty.
+Requests on one session go out one at a time. The poll floor is 250 ms. A keep-alive and an automatic re-login keep the session alive.
 
-**Slot clash check**: the sniper checks for slot conflicts before attempting registration so a clash error doesn't burn time while someone else grabs your current slot.
+## Attendance reset (off by default)
 
-## Attendance Reset
+Sequence: drop → reload the course page (it appears once dropped) → register **your same class** with the page's exact request (30 ms retries for 8 s) → verify. A snapshot is written to `~/.vtop-sniper/snapshots/` first, and `d` does a dry run.
 
-Drops the selected course and immediately re-adds it. Valid only for today's or tomorrow's courses (VIT policy). The tool checks availability before dropping to minimize exposure time.
+The delete flow was verified live (2026-12-03, one course dropped and re-added to the same class):
+- **Delete** opens a confirmation. Nothing is dropped yet.
+- **Confirm** (`courseId`, `mailOTP` taken from that page) must be the very next request. Anything in between gets "Not a valid course to delete.", and nothing is dropped.
+- Results are read from `infoMessage` only.
+- On courses whose page has `courseFlag=1`, the register request needs `courseOption=RGR` (the "Regular" radio).
 
-> ⚠ Your course could theoretically be sniped in the gap between drop and add. This risk is very low (~100ms window) but non-zero.
+**Form cache (fast path).** Every course page the tool loads is saved to `~/.vtop-sniper/forms/`. With a cached form, a reset sends the register request straight after the drop (drop → register), skipping the course-page reload. The cache only supplies the page's hidden fields; the class registered is always your own class from View/Modify. If the portal rejects the cached request, the reset falls back to reloading the page. The page is hidden while you hold a course, so the first reset of a course uses the slow path, and later ones are fast.
+
+It's still **off by default** (`"allow_drop": false`): you turn it on. Dropping a theory course also drops its lab, so co-requisite pairs are refused for now.
+
+## Captcha
+
+Pure-Go solver trained on 1,176 glyphs from real portal captchas: 94.6% per glyph (leave-one-out). It only submits reads where every glyph's margin is ≥ 0.7, and 96.7% of those were correct. Otherwise it fetches a fresh captcha, which costs no attempt. A wrong password stops auto-login immediately.
 
 ## Notes
 
-- Uses direct API calls, no browser — fastest possible response time
-- Run `--debug` once after login to capture endpoint traffic in `vtop-debug.log`; share that file if endpoints change each semester
-- Not affiliated with VIT
+- The server sends an incomplete TLS chain. The client fetches the missing intermediate (as browsers do) and still verifies the full chain.
+- Not affiliated with VIT. Use responsibly and within university rules.

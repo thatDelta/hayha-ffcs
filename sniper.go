@@ -1,158 +1,296 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
 
-type SniperState struct {
-	Running  atomic.Bool
-	Target   SnipeTarget
-	Events   chan SniperEvent
-	PollMs   int
-	client   *Client
+// Sniper watches one course and grabs a matching section the moment it has
+// a free seat. Two modes, chosen automatically:
+//
+//   - modify: you already hold the course and the portal allows Modify
+//     (e.g. soft skills). Polls the Modify screen and switches with
+//     UpdateRegisteredSlots — atomic, you never lose your current section.
+//   - add: you don't hold it. Polls the course page and registers with the
+//     exact request the browser's Register button sends.
+//
+// It never drops anything.
+type Sniper struct {
+	c      *Client
+	cfg    Config
+	t      SnipeTarget
+	held   []Course
+	Events chan SniperEvent
+
+	running atomic.Bool
+	stop    chan struct{}
+	once    sync.Once
 }
 
-func newSniper(client *Client, target SnipeTarget, pollMs int) *SniperState {
-	return &SniperState{
-		Target:  target,
-		Events:  make(chan SniperEvent, 64),
-		PollMs:  pollMs,
-		client:  client,
-	}
+func defaultCourseID(code string) string {
+	return "CH_" + strings.ToUpper(strings.TrimSpace(code)) + "_00100"
 }
 
-// Start begins sniping in a goroutine; call Stop to halt it
-func (s *SniperState) Start() {
-	if s.Running.Swap(true) {
-		return // already running
+func newSniper(c *Client, cfg Config, t SnipeTarget, held []Course) *Sniper {
+	t.CourseCode = strings.ToUpper(strings.TrimSpace(t.CourseCode))
+	return &Sniper{c: c, cfg: cfg, t: t, held: held,
+		Events: make(chan SniperEvent, 256), stop: make(chan struct{})}
+}
+
+func (s *Sniper) Running() bool { return s.running.Load() }
+
+func (s *Sniper) Start() {
+	if s.running.Swap(true) {
+		return
 	}
 	go s.loop()
 }
 
-// Stop halts the sniper loop
-func (s *SniperState) Stop() {
-	s.Running.Store(false)
+func (s *Sniper) Stop() { s.once.Do(func() { close(s.stop) }) }
+
+func (s *Sniper) emit(level, format string, a ...any) {
+	select {
+	case s.Events <- SniperEvent{At: time.Now(), Level: level, Msg: fmt.Sprintf(format, a...)}:
+	default: // UI behind: drop chatter rather than block the hot path
+	}
 }
 
-func (s *SniperState) loop() {
-	defer s.Running.Store(false)
-	interval := time.Duration(s.PollMs) * time.Millisecond
-	for s.Running.Load() {
-		courses, err := s.client.getAvailableCourses(s.Target.SlotName)
-		if err != nil {
-			s.Events <- SniperEvent{At: time.Now(), Err: err}
-			time.Sleep(interval)
+func (s *Sniper) finish(ok bool, format string, a ...any) {
+	s.running.Store(false)
+	lvl := "err"
+	if ok {
+		lvl = "ok"
+	}
+	s.Events <- SniperEvent{At: time.Now(), Level: lvl, Msg: fmt.Sprintf(format, a...), Done: true, Success: ok}
+}
+
+func (s *Sniper) heldCourse() *Course {
+	for i := range s.held {
+		if s.held[i].CourseCode == s.t.CourseCode {
+			return &s.held[i]
+		}
+	}
+	return nil
+}
+
+// clashWithHeld returns a held course (other than `except`) overlapping slot.
+func (s *Sniper) clashWithHeld(slot, except string) *Course {
+	for i := range s.held {
+		h := s.held[i]
+		if h.CourseCode == except || h.CourseCode == s.t.CourseCode {
 			continue
 		}
+		if slotsClash(h.Slot, slot) {
+			return &h
+		}
+	}
+	return nil
+}
 
-		for _, course := range courses {
-			if course.CourseCode != s.Target.CourseCode {
+func (s *Sniper) facultyOK(fac, venue string) bool {
+	return s.t.FacultyPref == "" || strings.Contains(strings.ToUpper(fac+" "+venue), strings.ToUpper(s.t.FacultyPref))
+}
+
+func (s *Sniper) wait(d time.Duration) bool {
+	if d <= 0 {
+		return true
+	}
+	select {
+	case <-s.stop:
+		return false
+	case <-time.After(d):
+		return true
+	}
+}
+
+func (s *Sniper) loop() {
+	if h := s.heldCourse(); h != nil {
+		s.loopModify(*h)
+		return
+	}
+	s.loopAdd()
+}
+
+func (s *Sniper) loopModify(h Course) {
+	poll := time.Duration(s.cfg.PollMs) * time.Millisecond
+	backoff := poll
+	slotPref := s.t.SlotPref
+	if slotPref == "" {
+		slotPref = h.Slot // default: stay in your current slot
+	}
+	s.emit("info", "you hold %s (%s) — watching the Modify screen for %s every %s (in-place switch, no drop)", h.CourseCode, h.Slot, slotPref, poll)
+	for polls := 1; ; polls++ {
+		select {
+		case <-s.stop:
+			s.finish(false, "stopped")
+			return
+		default:
+		}
+		t0 := time.Now()
+		m, err := s.c.ModifyPage(h)
+		if err != nil {
+			if m != nil && m.Info != "" {
+				s.finish(false, "portal won't modify %s: %s", h.CourseCode, m.Info)
+				return
+			}
+			s.emit("err", "poll: %v (retry in %s)", err, backoff)
+			if !s.wait(backoff) {
+				s.finish(false, "stopped")
+				return
+			}
+			if backoff < 5*time.Second {
+				backoff *= 2
+			}
+			continue
+		}
+		backoff = poll
+		cands := FilterModOptions(m.Options, slotPref, s.t.FacultyPref)
+		var best *ModOption
+		for i := range cands {
+			o := cands[i]
+			if bareClassID(o.ClassID) == bareClassID(m.OldClassID) {
+				continue // that's you
+			}
+			if s.t.ClassID != "" && bareClassID(o.ClassID) != bareClassID(s.t.ClassID) {
 				continue
 			}
-			facMatch := s.Target.FacultyPref == "" ||
-				containsFold(course.Faculty, s.Target.FacultyPref)
-			if course.Available > 0 && facMatch {
-				// Found vacancy! Try to register
-				addErr := s.client.addCourse(course.CourseCode, course.SlotName)
-				s.Events <- SniperEvent{
-					At:      time.Now(),
-					Course:  course.CourseCode,
-					Slot:    course.SlotName,
-					Faculty: course.Faculty,
-					Found:   addErr == nil,
-					Err:     addErr,
-				}
-				if addErr == nil {
-					return // successfully sniped
-				}
+			if o.Seats <= 0 || s.clashWithHeld(o.Slot, "") != nil {
+				continue
+			}
+			if best == nil || o.Seats > best.Seats {
+				best = &cands[i]
 			}
 		}
-
-		s.Events <- SniperEvent{At: time.Now(), Found: false}
-		time.Sleep(interval)
+		if polls == 1 {
+			s.emit("info", "%d sections, %d match %s", len(m.Options), len(cands), slotPref)
+			if len(cands) == 0 {
+				s.finish(false, "no section matches %q — loosen the slot/faculty filter", slotPref)
+				return
+			}
+		}
+		if best == nil {
+			if polls%20 == 1 {
+				s.emit("info", "poll #%d: nothing better free yet (%s)", polls, time.Since(t0).Round(time.Millisecond))
+			}
+			if !s.wait(poll - time.Since(t0)) {
+				s.finish(false, "stopped")
+				return
+			}
+			continue
+		}
+		s.emit("ok", "SEAT: %s %s %s — %d free; switching", best.Slot, best.Venue, best.Faculty, best.Seats)
+		res, err := s.c.UpdateSlot(h, m, *best, nil)
+		if err != nil {
+			s.finish(false, "update: %v", err)
+			return
+		}
+		if res.OK {
+			s.finish(true, "SWITCHED %s to %s %s (%s) in %s", h.CourseCode, best.Slot, best.Venue, best.Faculty, res.Took.Round(time.Millisecond))
+			return
+		}
+		s.emit("warn", "portal didn't switch: %s — still in your original section, retrying", res.Msg)
+		if !s.wait(poll) {
+			s.finish(false, "stopped")
+			return
+		}
 	}
 }
 
-func containsFold(s, sub string) bool {
-	return len(sub) == 0 ||
-		len(s) >= len(sub) &&
-			func() bool {
-				sl, subl := []rune(s), []rune(sub)
-				for i := 0; i <= len(sl)-len(subl); i++ {
-					match := true
-					for j, r := range subl {
-						if toLower(sl[i+j]) != toLower(r) {
-							match = false
-							break
-						}
-					}
-					if match {
-						return true
-					}
+func (s *Sniper) loopAdd() {
+	poll := time.Duration(s.cfg.PollMs) * time.Millisecond
+	backoff := poll
+	courseID := firstNonEmpty(s.t.CourseID, defaultCourseID(s.t.CourseCode))
+	s.emit("info", "hunting %s (%s) every %s", s.t.CourseCode, courseID, poll)
+	for polls := 1; ; polls++ {
+		select {
+		case <-s.stop:
+			s.finish(false, "stopped")
+			return
+		default:
+		}
+		t0 := time.Now()
+		p, err := s.c.CoursePage(courseID)
+		if err != nil {
+			if errors.Is(err, ErrSectionsHidden) {
+				s.finish(false, "you already hold %s — refresh My Courses and snipe again to use in-place modify", s.t.CourseCode)
+				return
+			}
+			if p != nil && p.Info != "" {
+				s.finish(false, "portal: %s", p.Info)
+				return
+			}
+			s.emit("err", "poll: %v (retry in %s)", err, backoff)
+			if !s.wait(backoff) {
+				s.finish(false, "stopped")
+				return
+			}
+			if backoff < 5*time.Second {
+				backoff *= 2
+			}
+			continue
+		}
+		backoff = poll
+		cands := FilterSections(p.Theory, s.t.SlotPref)
+		var hit *Section
+		for i := range cands {
+			sec := cands[i]
+			if s.t.ClassID != "" && bareClassID(sec.ClassID) != bareClassID(s.t.ClassID) {
+				continue
+			}
+			if !s.facultyOK(sec.Faculty, sec.Venue) || sec.Seats <= 0 || s.clashWithHeld(sec.Slot, "") != nil {
+				continue
+			}
+			if hit == nil || sec.Seats > hit.Seats {
+				hit = &cands[i]
+			}
+		}
+		if polls == 1 {
+			s.emit("info", "%d sections, %d in your slot filter", len(p.Theory), len(cands))
+		}
+		if hit == nil {
+			if polls%20 == 1 {
+				s.emit("info", "poll #%d: no free matching seat (%s)", polls, time.Since(t0).Round(time.Millisecond))
+			}
+			if !s.wait(poll - time.Since(t0)) {
+				s.finish(false, "stopped")
+				return
+			}
+			continue
+		}
+		var lab *Section
+		if p.needsLab() {
+			for i := range p.Labs {
+				l := p.Labs[i]
+				if l.Seats <= 0 || (s.t.LabSlotPref != "" && !strings.Contains(l.Slot, strings.ToUpper(s.t.LabSlotPref))) || s.clashWithHeld(l.Slot, "") != nil {
+					continue
 				}
-				return false
-			}()
-}
-
-func toLower(r rune) rune {
-	if r >= 'A' && r <= 'Z' {
-		return r + 32
-	}
-	return r
-}
-
-// AttendanceReset drops then immediately re-adds a course (same day/next day boundary trick)
-// SAFETY: validates that it can re-add the course before dropping.
-// Returns each step status.
-type ResetStep struct {
-	Step   string
-	Status string
-	Err    error
-}
-
-func attendanceReset(client *Client, course Course) []ResetStep {
-	var steps []ResetStep
-
-	// Step 1: Verify we know the course code and slot
-	if course.CourseCode == "" || course.SlotName == "" {
-		return append(steps, ResetStep{"validate", "failed", fmt.Errorf("course code or slot missing")})
-	}
-	steps = append(steps, ResetStep{"validate", "ok", nil})
-
-	// Step 2: Check availability for re-add (make sure our seat isn't the only one)
-	avail, err := client.getAvailableCourses(course.SlotName)
-	if err != nil {
-		steps = append(steps, ResetStep{"check_vacancy", "warn", err})
-		// Continue but warn - could be a modified endpoint
-	} else {
-		found := false
-		for _, a := range avail {
-			if a.CourseCode == course.CourseCode {
-				found = true
+				lab = &p.Labs[i]
 				break
 			}
+			if lab == nil {
+				s.emit("warn", "seat in %s but no free, non-clashing lab", hit.Slot)
+				s.wait(poll)
+				continue
+			}
 		}
-		if !found {
-			steps = append(steps, ResetStep{"check_vacancy", "warn",
-				fmt.Errorf("course not visible in availability list - proceed with caution")})
-		} else {
-			steps = append(steps, ResetStep{"check_vacancy", "ok", nil})
+		s.emit("ok", "SEAT: %s %s %s — %d free; registering", hit.Slot, hit.Venue, hit.Faculty, hit.Seats)
+		res, err := s.c.RegisterForm(p.RegisterURL, p.RegisterForm(*hit, lab))
+		if err == nil && res.OK {
+			s.finish(true, "REGISTERED %s %s (%s) in %s", s.t.CourseCode, hit.Slot, hit.Faculty, res.Took.Round(time.Millisecond))
+			return
 		}
+		s.emit("err", "register: %s", errMsg(res, err))
+		s.wait(poll)
 	}
+}
 
-	// Step 3: Drop
-	if err := client.dropCourse(course.CourseCode, course.SlotName); err != nil {
-		return append(steps, ResetStep{"drop", "failed", err})
+func errMsg(r RegisterResult, err error) string {
+	if err != nil {
+		return err.Error()
 	}
-	steps = append(steps, ResetStep{"drop", "ok", nil})
-
-	// Step 4: Immediately re-add - no sleep, go as fast as possible
-	if err := client.addCourse(course.CourseCode, course.SlotName); err != nil {
-		return append(steps, ResetStep{"add", "FAILED", fmt.Errorf("CRITICAL: drop succeeded but re-add failed: %w - check VTOP immediately!", err)})
-	}
-	steps = append(steps, ResetStep{"add", "ok", nil})
-
-	return steps
+	return r.Msg
 }

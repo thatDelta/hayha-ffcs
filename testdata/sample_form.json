@@ -1,0 +1,24 @@
+{
+  "saved": "2026-12-03T17:20:00+05:30",
+  "page": {
+    "Hidden": {
+      "courseFlag": "1", "CourseOption": "RGR",
+      "courseCodehid": "BCSE418L", "courseTypehid": "TH", "courseIdhid": "CH_BCSE418L_00110",
+      "page": "1", "searchType": "0", "epjSlotFlag": "2", "searchVal": "NONE",
+      "courseType": "TH", "crCourseStatus": "2",
+      "crCourseId": "", "crCourseCode": "", "crCourseType": "",
+      "crSubCourseOption": "", "crSubCourseType": "", "crSubCourseDate": "",
+      "clashSlots1": "G2/L38/L51"
+    },
+    "CourseTypes": ["TH"],
+    "Theory": [
+      {"ClassID": "GEN/CH2026279900656", "ERP": "50000", "Faculty": "FACULTY A", "Slot": "G2", "Venue": "AB3-513", "Seats": 17, "SeatsKnown": true, "ClashSlot": "G2/L38/L51"}
+    ],
+    "Labs": null,
+    "Clash1": "G2/L38/L51",
+    "Clash2": "",
+    "CourseOptions": ["RGR"],
+    "Info": "",
+    "RegisterURL": "processRegisterCourse"
+  }
+}

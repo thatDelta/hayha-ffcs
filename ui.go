@@ -1,18 +1,18 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textinput"
-	"github.com/charmbracelet/bubbles/table"
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
 
-// --- Screens ---
 type screen int
 
 const (
@@ -20,812 +20,1357 @@ const (
 	screenHome
 	screenTimetable
 	screenCourses
-	screenSniper
 	screenReset
-	screenDebug
+	screenSniper
+	screenDiscover
+	screenLog
+	screenSections
 )
 
-// --- Messages ---
-type loginResultMsg struct{ err error }
-type coursesLoadedMsg struct{ courses []Course; err error }
-type captchaLoadedMsg struct{ src string; err error }
-type sniperTickMsg SniperEvent
-type resetDoneMsg struct{ steps []ResetStep }
-
-// --- Styles ---
 var (
-	titleStyle    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("12")).Padding(0, 1)
-	headerStyle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("6"))
-	successStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("10"))
-	warnStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("11"))
-	errStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("9"))
-	dimStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
-	accentStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("14"))
-	boxStyle      = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(0, 1)
-	activeCell    = lipgloss.NewStyle().Background(lipgloss.Color("4")).Foreground(lipgloss.Color("15")).Bold(true)
-	occupiedCell  = lipgloss.NewStyle().Background(lipgloss.Color("2")).Foreground(lipgloss.Color("15"))
-	emptyCell     = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
-	lunchCell     = lipgloss.NewStyle().Background(lipgloss.Color("3")).Foreground(lipgloss.Color("0"))
+	titleStyle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("12"))
+	headerStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("6"))
+	successStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("10"))
+	warnStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("11"))
+	errStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("9")).Bold(true)
+	dimStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	accentStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("14"))
+	boxStyle     = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(0, 1)
+	selStyle     = lipgloss.NewStyle().Background(lipgloss.Color("4")).Foreground(lipgloss.Color("15")).Bold(true)
+	occTheory    = lipgloss.NewStyle().Background(lipgloss.Color("2")).Foreground(lipgloss.Color("0"))
+	occLab       = lipgloss.NewStyle().Background(lipgloss.Color("3")).Foreground(lipgloss.Color("0"))
+	lunchStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
 )
 
-// --- Model ---
+// ---------- messages ----------
+
+type captchaMsg struct {
+	src    string
+	solved CaptchaResult
+	err    error
+}
+type loginMsg struct{ err error }
+type coursesMsg struct {
+	courses []Course
+	err     error
+}
+
+// sectionsMsg: a course's choosable sections — via Modify (held) or the
+// course page (not held).
+type sectionsMsg struct {
+	course Course
+	held   bool
+	mod    *ModifyPage
+	page   *CoursePage
+	err    error
+}
+type switchMsg struct {
+	res RegisterResult
+	err error
+}
+type opStepMsg OpStep
+type opDoneMsg struct{ err error }
+type sniperMsg SniperEvent
+type discoverMsg struct {
+	rep discoveryReport
+	err error
+}
+type tickMsg time.Time
+
+// ---------- model ----------
+
 type model struct {
-	screen      screen
-	cfg         Config
-	client      *Client
-	width       int
-	height      int
+	screen screen
+	cfg    Config
+	client *Client
+	logs   *logBuf
+	demo   bool
+	width  int
+	height int
+	spin   spinner.Model
+	busy   string // non-empty = spinner + message
+	status string
 
 	// login
-	inputs      []textinput.Model
-	focused     int
-	captchaSrc  string
-	captchaASCII string
-	loginErr    string
-	logging     bool
+	inputs     []textinput.Model
+	focus      int
+	captchaSrc string
+	preview    string
+	solved     CaptchaResult
+	loginErr   string
+	autoTried  bool
+
+	// home
+	menu int
 
 	// courses
-	courses     []Course
-	courseTable table.Model
-	coursesErr  string
-
-	// sniper
-	sniper      *SniperState
-	sniperLog   []string
-	sniperCfg   []textinput.Model
-	sniperFocus int
-	sniperRunning bool
+	courses    []Course
+	coursesErr string
+	cur        int
 
 	// reset
-	resetSteps  []ResetStep
-	resetDone   bool
 	resetCourse Course
-	resetConfirm bool
+	resetStage  int // 1 review, 2 confirm, 3 running, 4 done
+	resetDry    bool
+	steps       []OpStep
+	opCh        chan OpStep
+	opErr       error
 
-	// ui state
-	spin        spinner.Model
-	loading     bool
-	loadMsg     string
-	status      string
-	err         string
-	menuIdx     int
-	debugLines  []string
+	// sniper
+	snipeIn    []textinput.Model
+	snipeFocus int
+	sniper     *Sniper
+	snipeLog   []string
+
+	// sections browser
+	secCourse  Course
+	secHeld    bool
+	secMod     *ModifyPage
+	secPage    *CoursePage
+	secFilter  textinput.Model
+	secCur     int
+	secConfirm bool
+	secErr     string
+	secMsg     string
+
+	// discover
+	discoverOut string
+	discoverRep *discoveryReport
+	discoverErr error
+
+	keepAliveStop chan struct{}
 }
 
-var menuItems = []string{
-	"Timetable",
-	"My Courses",
-	"Sniper",
-	"Attendance Reset",
-	"Debug Log",
-	"Logout",
+var menuItems = []string{"Timetable", "My Courses (sections / modify / reset)", "Sniper", "Discover (read-only)", "Log", "Logout"}
+
+func newInput(ph string, width, limit int) textinput.Model {
+	t := textinput.New()
+	t.Placeholder = ph
+	t.Width = width
+	t.CharLimit = limit
+	return t
 }
 
-func initialModel(cfg Config, debug bool) model {
+func initialModel(cfg Config, client *Client, logs *logBuf, demo bool) model {
 	sp := spinner.New()
 	sp.Spinner = spinner.Dot
 	sp.Style = accentStyle
 
-	// Login inputs: username, password, captcha
-	un := textinput.New()
-	un.Placeholder = "VTOP Nick Name"
-	un.CharLimit = 30
-	un.Width = 30
-	if cfg.Username != "" {
-		un.SetValue(cfg.Username)
-	}
-	un.Focus()
-
-	pw := textinput.New()
-	pw.Placeholder = "VTOP Password"
+	un := newInput("VTOP nick name", 30, 30)
+	un.SetValue(cfg.Username)
+	pw := newInput("password", 30, 64)
 	pw.EchoMode = textinput.EchoPassword
 	pw.EchoCharacter = '•'
-	pw.CharLimit = 50
-	pw.Width = 30
-	if cfg.Password != "" {
-		pw.SetValue(cfg.Password)
+	pw.SetValue(cfg.Password)
+	cp := newInput("6 chars", 10, 6)
+
+	si := []textinput.Model{
+		newInput("course code, e.g. BCSE332L", 30, 15),
+		newInput("faculty name contains (optional)", 30, 40),
+		newInput("slot, e.g. A2 (optional)", 20, 20),
+		newInput("lab slot, e.g. L31 (optional)", 20, 20),
 	}
-
-	cap := textinput.New()
-	cap.Placeholder = "Captcha (6 chars)"
-	cap.CharLimit = 6
-	cap.Width = 20
-
-	// Sniper config inputs: course code, slot, faculty pref
-	sc := textinput.New()
-	sc.Placeholder = "Course code (e.g. BCSE332L)"
-	sc.Width = 30
-	sc.Focus()
-
-	ss := textinput.New()
-	ss.Placeholder = "Target slot (e.g. A1, L3+L4)"
-	ss.Width = 20
-
-	sf := textinput.New()
-	sf.Placeholder = "Faculty pref (partial, optional)"
-	sf.Width = 30
-
-	m := model{
-		screen:      screenLogin,
-		cfg:         cfg,
-		inputs:      []textinput.Model{un, pw, cap},
-		sniperCfg:   []textinput.Model{sc, ss, sf},
-		spin:        sp,
-		loading:     true,
-		loadMsg:     "Loading captcha...",
-	}
-	m.client = newClient(debug)
-
-	// Pre-populate sniper from first target
 	if len(cfg.Targets) > 0 {
-		m.sniperCfg[0].SetValue(cfg.Targets[0].CourseCode)
-		m.sniperCfg[1].SetValue(cfg.Targets[0].SlotName)
-		m.sniperCfg[2].SetValue(cfg.Targets[0].FacultyPref)
+		t := cfg.Targets[0]
+		si[0].SetValue(t.CourseCode)
+		si[1].SetValue(t.FacultyPref)
+		si[2].SetValue(t.SlotPref)
+		si[3].SetValue(t.LabSlotPref)
 	}
+	sf := newInput("slot filter, e.g. F2 (blank = all)", 24, 20)
 
+	m := model{screen: screenLogin, cfg: cfg, client: client, logs: logs, demo: demo, spin: sp,
+		inputs: []textinput.Model{un, pw, cp}, snipeIn: si, secFilter: sf,
+		discoverOut: "vtop-discovery-" + time.Now().Format("20060102-150405")}
+	if cfg.Username == "" {
+		m.focus = 0
+	} else if cfg.Password == "" {
+		m.focus = 1
+	} else {
+		m.focus = 2
+	}
+	m.inputs[m.focus].Focus()
+	if demo {
+		m.screen = screenHome
+		m.courses = demoCourses()
+		m.status = warnStyle.Render("DEMO MODE — offline sample data, nothing is sent")
+	} else {
+		m.busy = "loading captcha…"
+	}
 	return m
 }
 
 func (m model) Init() tea.Cmd {
-	return tea.Batch(
-		m.spin.Tick,
-		loadCaptchaCmd(m.client),
-	)
+	cmds := []tea.Cmd{m.spin.Tick, tick()}
+	if !m.demo {
+		cmds = append(cmds, loadCaptchaCmd(m.client, false))
+	}
+	return tea.Batch(cmds...)
 }
 
-func loadCaptchaCmd(c *Client) tea.Cmd {
+func tick() tea.Cmd {
+	return tea.Tick(500*time.Millisecond, func(t time.Time) tea.Msg { return tickMsg(t) })
+}
+
+// ---------- commands ----------
+
+func loadCaptchaCmd(c *Client, refresh bool) tea.Cmd {
 	return func() tea.Msg {
-		src, _, err := c.getLoginPage()
-		return captchaLoadedMsg{src: src, err: err}
+		var src string
+		var err error
+		if refresh {
+			src, err = c.RefreshCaptcha()
+		} else {
+			src, err = c.LoadLoginPage()
+		}
+		if err != nil {
+			return captchaMsg{err: err}
+		}
+		res, _ := solveCaptchaImage(src)
+		return captchaMsg{src: src, solved: res}
 	}
 }
 
+func loginCmd(c *Client, u, p, cap string) tea.Cmd {
+	return func() tea.Msg { return loginMsg{err: c.Login(u, p, cap)} }
+}
+
+func autoLoginCmd(c *Client, u, p string) tea.Cmd {
+	return func() tea.Msg { return loginMsg{err: c.AutoLogin(u, p, 4)} }
+}
+
+func coursesCmd(c *Client) tea.Cmd {
+	return func() tea.Msg {
+		cs, _, err := c.RegisteredCourses()
+		return coursesMsg{courses: cs, err: err}
+	}
+}
+
+// sectionsCmd loads choosable sections: Modify screen for a held course
+// (falls back to explaining why not), course page otherwise.
+func sectionsCmd(c *Client, course Course, held bool, demo bool) tea.Cmd {
+	return func() tea.Msg {
+		if demo {
+			return sectionsMsg{course: course, held: held, mod: demoModify(course), err: nil}
+		}
+		if held {
+			mod, err := c.ModifyPage(course)
+			return sectionsMsg{course: course, held: true, mod: mod, err: err}
+		}
+		id := firstNonEmpty(course.CourseID, defaultCourseID(course.CourseCode))
+		p, err := c.CoursePage(id)
+		return sectionsMsg{course: course, page: p, err: err}
+	}
+}
+
+func switchCmd(c *Client, course Course, mod *ModifyPage, opt ModOption) tea.Cmd {
+	return func() tea.Msg {
+		res, err := c.UpdateSlot(course, mod, opt, nil)
+		return switchMsg{res: res, err: err}
+	}
+}
+
+func runOpCmd(c *Client, op DropOp, ch chan OpStep) tea.Cmd {
+	return func() tea.Msg {
+		go func() {
+			err := op.Run(c, func(s OpStep) { ch <- s })
+			ch <- OpStep{Step: "__done__", Detail: errString(err)}
+			close(ch)
+		}()
+		return waitOp(ch)()
+	}
+}
+
+func waitOp(ch chan OpStep) tea.Cmd {
+	return func() tea.Msg {
+		s, ok := <-ch
+		if !ok {
+			return nil
+		}
+		if s.Step == "__done__" {
+			if s.Detail != "" {
+				return opDoneMsg{err: errors.New(s.Detail)}
+			}
+			return opDoneMsg{}
+		}
+		return opStepMsg(s)
+	}
+}
+
+func waitSniper(ch chan SniperEvent) tea.Cmd {
+	return func() tea.Msg { return sniperMsg(<-ch) }
+}
+
+func discoverCmd(c *Client, dir string, logs *logBuf) tea.Cmd {
+	return func() tea.Msg {
+		rep, err := Discover(c, dir, func(s string) { logs.Printf("discover: %s", s) })
+		return discoverMsg{rep: rep, err: err}
+	}
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+// ---------- update ----------
+
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
-
 	case tea.WindowSizeMsg:
-		m.width = msg.Width
-		m.height = msg.Height
+		m.width, m.height = msg.Width, msg.Height
+		return m, nil
 
-	case tea.KeyMsg:
-		return m.handleKey(msg)
+	case tickMsg:
+		return m, tick() // re-render live log / sniper state
 
 	case spinner.TickMsg:
 		var cmd tea.Cmd
 		m.spin, cmd = m.spin.Update(msg)
 		return m, cmd
 
-	case captchaLoadedMsg:
-		m.loading = false
+	case captchaMsg:
+		m.busy = ""
 		if msg.err != nil {
-			m.loginErr = "Network error: " + msg.err.Error()
+			m.loginErr = "network: " + msg.err.Error()
 			return m, nil
 		}
-		m.captchaSrc = msg.src
-		m.captchaASCII = captchaToASCII(msg.src)
-		// Auto-solve if tesseract available
-		if solved := solveCaptcha(msg.src); solved != "" {
-			m.inputs[2].SetValue(solved)
+		m.captchaSrc, m.preview, m.solved = msg.src, captchaPreview(msg.src), msg.solved
+		m.inputs[2].SetValue("")
+		if m.cfg.AutoCaptcha && msg.solved.Text != "" && msg.solved.Confidence >= captchaSubmitThreshold {
+			m.inputs[2].SetValue(msg.solved.Text)
+		}
+		// First load with saved credentials: log straight in.
+		if m.cfg.AutoCaptcha && !m.autoTried && m.inputs[0].Value() != "" && m.inputs[1].Value() != "" {
+			m.autoTried = true
+			m.busy = "auto-login (solving captcha)…"
+			return m, autoLoginCmd(m.client, m.inputs[0].Value(), m.inputs[1].Value())
 		}
 		return m, nil
 
-	case loginResultMsg:
-		m.loading = false
+	case loginMsg:
+		m.busy = ""
 		if msg.err != nil {
 			m.loginErr = msg.err.Error()
-			// Reload captcha
-			return m, tea.Batch(m.spin.Tick, loadCaptchaCmd(m.client))
+			m.logs.Printf("login: %v", msg.err)
+			if errors.Is(msg.err, ErrBadCredentials) {
+				m.setFocus(1)
+			} else {
+				m.setFocus(2)
+			}
+			// the failed attempt left a fresh captcha on this session
+			if src := m.client.CaptchaSrc(); src != "" && src != m.captchaSrc {
+				res, _ := solveCaptchaImage(src)
+				return m.Update(captchaMsg{src: src, solved: res})
+			}
+			m.busy = "loading captcha…"
+			return m, loadCaptchaCmd(m.client, false)
 		}
+		m.loginErr = ""
 		m.screen = screenHome
-		m.status = "Logged in"
+		m.status = successStyle.Render("logged in as " + strings.ToUpper(m.inputs[0].Value()))
+		m.keepAliveStop = make(chan struct{})
+		go m.client.KeepAlive(time.Duration(m.cfg.KeepAliveSec)*time.Second, m.keepAliveStop)
+		m.busy = "loading courses…"
 		return m, coursesCmd(m.client)
 
-	case coursesLoadedMsg:
+	case coursesMsg:
+		m.busy = ""
 		if msg.err != nil {
 			m.coursesErr = msg.err.Error()
+			m.logs.Printf("courses: %v", msg.err)
 		} else {
+			m.coursesErr = ""
 			m.courses = msg.courses
-			m.courseTable = buildCourseTable(msg.courses, m.width)
+			if m.cur >= len(m.courses) {
+				m.cur = 0
+			}
 		}
 		return m, nil
 
-	case sniperTickMsg:
+	case sectionsMsg:
+		m.busy = ""
+		m.secMod, m.secPage, m.secErr = msg.mod, msg.page, ""
+		if msg.err != nil {
+			m.secErr = msg.err.Error()
+			if errors.Is(msg.err, ErrSectionsHidden) {
+				m.secErr = "you already hold this course; the portal hides its sections"
+			}
+		}
+		m.secCur = 0
+		return m, nil
+
+	case switchMsg:
+		m.busy = ""
+		m.secConfirm = false
+		switch {
+		case msg.err != nil:
+			m.secMsg = errStyle.Render("✗ " + msg.err.Error())
+		case msg.res.OK:
+			m.secMsg = successStyle.Render("✓ switched — verified on View/Modify (" + msg.res.Took.Round(time.Millisecond).String() + ")")
+			m.status = m.secMsg
+		default:
+			m.secMsg = warnStyle.Render("portal didn't switch: " + msg.res.Msg + " — you're still in your original section")
+		}
+		m.logs.Printf("switch: %s", m.secMsg)
+		if !m.demo {
+			return m, tea.Batch(coursesCmd(m.client), sectionsCmd(m.client, m.secCourse, true, false))
+		}
+		return m, nil
+
+	case opStepMsg:
+		m.steps = append(m.steps, OpStep(msg))
+		m.logs.Printf("op %s: %s %s", msg.Step, msg.Status, msg.Detail)
+		return m, waitOp(m.opCh)
+
+	case opDoneMsg:
+		m.busy = ""
+		m.opErr = msg.err
+		m.resetStage = 4
+		if !m.demo {
+			return m, coursesCmd(m.client)
+		}
+		return m, nil
+
+	case sniperMsg:
 		ev := SniperEvent(msg)
-		line := formatSniperEvent(ev)
-		m.sniperLog = append(m.sniperLog, line)
-		if len(m.sniperLog) > 200 {
-			m.sniperLog = m.sniperLog[len(m.sniperLog)-200:]
+		m.snipeLog = append(m.snipeLog, formatEvent(ev))
+		if len(m.snipeLog) > 300 {
+			m.snipeLog = m.snipeLog[len(m.snipeLog)-300:]
 		}
-		if ev.Found {
-			m.sniperRunning = false
-			m.status = successStyle.Render("SNIPED: " + ev.Course + " @ " + ev.Slot + " (" + ev.Faculty + ")")
+		m.logs.Printf("sniper: %s", ev.Msg)
+		if ev.Done {
+			if ev.Success {
+				m.status = successStyle.Render(ev.Msg)
+				return m, coursesCmd(m.client)
+			}
+			return m, nil
 		}
-		if m.sniper != nil && m.sniper.Running.Load() {
-			return m, waitSniperCmd(m.sniper.Events)
+		if m.sniper != nil {
+			return m, waitSniper(m.sniper.Events)
 		}
 		return m, nil
 
-	case resetDoneMsg:
-		m.loading = false
-		m.resetSteps = msg.steps
-		m.resetDone = true
+	case discoverMsg:
+		m.busy = ""
+		m.discoverRep, m.discoverErr = &msg.rep, msg.err
+		return m, nil
+
+	case tea.KeyMsg:
+		return m.handleKey(msg)
+	}
+	return m, nil
+}
+
+func (m *model) setFocus(i int) {
+	m.focus = i
+	for j := range m.inputs {
+		if j == i {
+			m.inputs[j].Focus()
+		} else {
+			m.inputs[j].Blur()
+		}
+	}
+}
+
+func (m *model) setSnipeFocus(i int) {
+	m.snipeFocus = i
+	for j := range m.snipeIn {
+		if j == i {
+			m.snipeIn[j].Focus()
+		} else {
+			m.snipeIn[j].Blur()
+		}
+	}
+}
+
+func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := k.String()
+	if key == "ctrl+c" {
+		if m.sniper != nil {
+			m.sniper.Stop()
+		}
+		return m, tea.Quit
+	}
+	// Never let a keypress interrupt a running drop/re-add.
+	if m.screen == screenReset && m.resetStage == 3 {
 		return m, nil
 	}
 
-	// Delegate to focused input
-	return m.updateInputs(msg)
-}
-
-func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch m.screen {
-
 	case screenLogin:
-		switch msg.String() {
-		case "ctrl+c", "q":
+		switch key {
+		case "esc":
 			return m, tea.Quit
 		case "tab", "down":
-			m.focused = (m.focused + 1) % len(m.inputs)
-			nm, cmd := m.focusInput()
-			return nm, cmd
+			m.setFocus((m.focus + 1) % len(m.inputs))
+			return m, nil
 		case "shift+tab", "up":
-			m.focused = (m.focused - 1 + len(m.inputs)) % len(m.inputs)
-			nm, cmd := m.focusInput()
-			return nm, cmd
+			m.setFocus((m.focus + len(m.inputs) - 1) % len(m.inputs))
+			return m, nil
 		case "ctrl+r":
-			m.loading = true
-			m.loadMsg = "Refreshing captcha..."
-			m.inputs[2].SetValue("")
-			return m, tea.Batch(m.spin.Tick, refreshCaptchaCmd(m.client))
-		case "enter":
-			if m.focused == len(m.inputs)-1 || msg.String() == "enter" {
-				return m.doLogin()
+			m.busy = "refreshing captcha…"
+			return m, loadCaptchaCmd(m.client, true)
+		case "ctrl+a":
+			if m.inputs[0].Value() == "" || m.inputs[1].Value() == "" {
+				m.loginErr = "username and password needed for auto-login"
+				return m, nil
 			}
+			m.busy = "auto-login (solving captcha)…"
+			m.loginErr = ""
+			return m, autoLoginCmd(m.client, m.inputs[0].Value(), m.inputs[1].Value())
+		case "enter":
+			if m.focus < 2 {
+				m.setFocus(m.focus + 1)
+				return m, nil
+			}
+			u, p, c := m.inputs[0].Value(), m.inputs[1].Value(), m.inputs[2].Value()
+			if u == "" || p == "" || len(c) != 6 {
+				m.loginErr = "username, password and the 6-char captcha are required"
+				return m, nil
+			}
+			m.busy = "logging in…"
+			m.loginErr = ""
+			return m, loginCmd(m.client, u, p, c)
 		}
+		var cmd tea.Cmd
+		m.inputs[m.focus], cmd = m.inputs[m.focus].Update(k)
+		if m.focus == 2 {
+			m.inputs[2].SetValue(strings.ToUpper(m.inputs[2].Value()))
+		}
+		return m, cmd
 
 	case screenHome:
-		switch msg.String() {
-		case "ctrl+c", "q":
+		switch key {
+		case "q", "esc":
+			if m.sniper != nil {
+				m.sniper.Stop()
+			}
 			return m, tea.Quit
 		case "up", "k":
-			if m.menuIdx > 0 {
-				m.menuIdx--
+			if m.menu > 0 {
+				m.menu--
 			}
 		case "down", "j":
-			if m.menuIdx < len(menuItems)-1 {
-				m.menuIdx++
+			if m.menu < len(menuItems)-1 {
+				m.menu++
 			}
 		case "enter", " ":
 			return m.selectMenu()
 		}
+		return m, nil
 
-	case screenTimetable, screenCourses, screenDebug:
-		switch msg.String() {
-		case "ctrl+c":
-			return m, tea.Quit
-		case "q", "b", "esc":
+	case screenTimetable, screenLog:
+		switch key {
+		case "q", "esc", "b":
 			m.screen = screenHome
 		case "r":
-			return m, coursesCmd(m.client)
+			if !m.demo {
+				m.busy = "loading courses…"
+				return m, coursesCmd(m.client)
+			}
 		}
+		return m, nil
 
-	case screenSniper:
-		switch msg.String() {
-		case "ctrl+c":
-			return m, tea.Quit
-		case "q", "b", "esc":
-			if m.sniper != nil {
-				m.sniper.Stop()
-			}
+	case screenCourses:
+		switch key {
+		case "q", "esc", "b":
 			m.screen = screenHome
-		case "tab", "down":
-			if !m.sniperRunning {
-				m.sniperFocus = (m.sniperFocus + 1) % len(m.sniperCfg)
-				nm, cmd := m.focusSniperInput()
-				return nm, cmd
+		case "up", "k":
+			if m.cur > 0 {
+				m.cur--
 			}
-		case "shift+tab", "up":
-			if !m.sniperRunning {
-				m.sniperFocus = (m.sniperFocus - 1 + len(m.sniperCfg)) % len(m.sniperCfg)
-				nm, cmd := m.focusSniperInput()
-				return nm, cmd
+		case "down", "j":
+			if m.cur < len(m.courses)-1 {
+				m.cur++
 			}
-		case "s":
-			if !m.sniperRunning {
-				return m.startSniper()
+		case "r":
+			if !m.demo {
+				m.busy = "loading courses…"
+				return m, coursesCmd(m.client)
 			}
-		case "x":
-			if m.sniperRunning && m.sniper != nil {
-				m.sniper.Stop()
-				m.sniperRunning = false
-				m.sniperLog = append(m.sniperLog, dimStyle.Render("[stopped]"))
+		case "a":
+			if len(m.courses) == 0 {
+				return m, nil
 			}
+			m.resetCourse = m.courses[m.cur]
+			m.resetStage, m.steps, m.opErr, m.resetDry = 1, nil, nil, false
+			m.screen = screenReset
+			return m, nil
+		case "s", "enter":
+			if len(m.courses) == 0 {
+				return m, nil
+			}
+			return m.openSections(m.courses[m.cur], true)
 		}
+		return m, nil
+
+	case screenSections:
+		opts := m.visibleOptions()
+		if m.secConfirm {
+			if key == "Y" && m.secCur < len(opts) && m.secMod != nil {
+				m.busy = "switching (in place)…"
+				return m, switchCmd(m.client, m.secCourse, m.secMod, opts[m.secCur])
+			}
+			m.secConfirm = false
+			return m, nil
+		}
+		switch key {
+		case "esc":
+			m.screen = screenCourses
+			return m, nil
+		case "up":
+			if m.secCur > 0 {
+				m.secCur--
+			}
+			return m, nil
+		case "down":
+			if m.secCur < len(opts)-1 {
+				m.secCur++
+			}
+			return m, nil
+		case "ctrl+r":
+			m.busy = "reloading sections…"
+			return m, sectionsCmd(m.client, m.secCourse, m.secHeld, m.demo)
+		case "enter":
+			if m.secMod != nil && m.secCur < len(opts) && !m.demo {
+				if bareClassID(opts[m.secCur].ClassID) == bareClassID(m.secMod.OldClassID) {
+					m.secMsg = dimStyle.Render("that's your current section")
+				} else if opts[m.secCur].Seats <= 0 {
+					m.secMsg = warnStyle.Render("no seat right now — press ctrl+w to watch it")
+				} else {
+					m.secConfirm = true
+				}
+			}
+			return m, nil
+		case "ctrl+w":
+			if m.secCur < len(opts) {
+				o := opts[m.secCur]
+				m.snipeIn[0].SetValue(m.secCourse.CourseCode)
+				m.snipeIn[1].SetValue("")
+				m.snipeIn[2].SetValue(o.Slot)
+				m.snipeIn[3].SetValue("")
+				m.screen = screenSniper
+				return m.startSniperWith(SnipeTarget{CourseCode: m.secCourse.CourseCode, CourseID: m.secCourse.CourseID, SlotPref: o.Slot, ClassID: o.ClassID})
+			}
+			return m, nil
+		}
+		var cmd tea.Cmd
+		before := m.secFilter.Value()
+		m.secFilter, cmd = m.secFilter.Update(k)
+		if m.secFilter.Value() != before {
+			m.secCur = 0
+		}
+		return m, cmd
 
 	case screenReset:
-		switch msg.String() {
-		case "ctrl+c":
-			return m, tea.Quit
-		case "q", "b", "esc":
-			m.screen = screenCourses
-			m.resetDone = false
-			m.resetConfirm = false
-		case "y", "enter":
-			if m.resetConfirm && !m.resetDone {
-				m.loading = true
-				m.loadMsg = "Resetting attendance..."
-				course := m.resetCourse
-				client := m.client
-				return m, tea.Batch(m.spin.Tick, func() tea.Msg {
-					return resetDoneMsg{steps: attendanceReset(client, course)}
-				})
+		switch m.resetStage {
+		case 1: // review
+			switch key {
+			case "esc", "b", "n":
+				m.screen = screenCourses
+			case "d":
+				return m.startReset(true)
+			case "enter", "y":
+				if m.resetOp(false).Preflight() == nil {
+					m.resetStage = 2
+				}
 			}
-		case "n":
-			m.screen = screenCourses
+		case 2: // final confirm: must type uppercase Y
+			switch key {
+			case "Y":
+				return m.startReset(m.demo)
+			default:
+				m.resetStage = 1
+			}
+		case 4:
+			if key == "esc" || key == "b" || key == "enter" || key == "q" {
+				m.screen = screenCourses
+			}
+		default:
+			if key == "esc" {
+				m.screen = screenCourses
+			}
 		}
-	}
+		return m, nil
 
+	case screenSniper:
+		running := m.sniper != nil && m.sniper.Running()
+		switch key {
+		case "esc":
+			if running {
+				m.sniper.Stop()
+				return m, nil
+			}
+			m.screen = screenHome
+			return m, nil
+		case "ctrl+x":
+			if running {
+				m.sniper.Stop()
+			}
+			return m, nil
+		case "ctrl+s":
+			if !running {
+				return m.startSniper()
+			}
+			return m, nil
+		case "tab", "down":
+			if !running {
+				m.setSnipeFocus((m.snipeFocus + 1) % len(m.snipeIn))
+			}
+			return m, nil
+		case "shift+tab", "up":
+			if !running {
+				m.setSnipeFocus((m.snipeFocus + len(m.snipeIn) - 1) % len(m.snipeIn))
+			}
+			return m, nil
+		}
+		if running {
+			return m, nil
+		}
+		var cmd tea.Cmd
+		m.snipeIn[m.snipeFocus], cmd = m.snipeIn[m.snipeFocus].Update(k)
+		return m, cmd
+
+	case screenDiscover:
+		switch key {
+		case "esc", "b", "q":
+			if m.busy == "" {
+				m.screen = screenHome
+			}
+		case "enter":
+			if m.busy == "" && !m.demo {
+				m.discoverRep, m.discoverErr = nil, nil
+				m.busy = "crawling read-only views…"
+				return m, discoverCmd(m.client, m.discoverOut, m.logs)
+			}
+		}
+		return m, nil
+	}
 	return m, nil
 }
 
-func (m model) doLogin() (tea.Model, tea.Cmd) {
-	un := m.inputs[0].Value()
-	pw := m.inputs[1].Value()
-	cap := m.inputs[2].Value()
-	if un == "" || pw == "" || cap == "" {
-		m.loginErr = "All fields required"
-		return m, nil
-	}
-	m.loading = true
-	m.loadMsg = "Logging in..."
-	m.loginErr = ""
-	client := m.client
-	return m, tea.Batch(m.spin.Tick, func() tea.Msg {
-		err := client.login(un, pw, cap)
-		return loginResultMsg{err: err}
-	})
-}
-
 func (m model) selectMenu() (tea.Model, tea.Cmd) {
-	switch m.menuIdx {
+	switch m.menu {
 	case 0:
 		m.screen = screenTimetable
 	case 1:
 		m.screen = screenCourses
 	case 2:
 		m.screen = screenSniper
+		m.setSnipeFocus(m.snipeFocus)
 	case 3:
-		if len(m.courses) > 0 {
-			m.screen = screenReset
-			m.resetCourse = m.courses[0]
-			m.resetDone = false
-			m.resetConfirm = false
-		} else {
-			m.status = warnStyle.Render("Load courses first (My Courses)")
-		}
+		m.screen = screenDiscover
 	case 4:
-		m.screen = screenDebug
+		m.screen = screenLog
 	case 5:
+		if m.sniper != nil {
+			m.sniper.Stop()
+		}
+		if m.keepAliveStop != nil {
+			close(m.keepAliveStop)
+			m.keepAliveStop = nil
+		}
+		if m.demo {
+			return m, tea.Quit
+		}
+		m.client.Logout()
+		m.courses = nil
 		m.screen = screenLogin
-		m.inputs[2].SetValue("")
-		m.loading = true
-		m.loadMsg = "Loading captcha..."
-		return m, tea.Batch(m.spin.Tick, loadCaptchaCmd(m.client))
+		m.autoTried = true // don't auto-login straight back in
+		m.setFocus(2)
+		m.busy = "loading captcha…"
+		return m, loadCaptchaCmd(m.client, false)
 	}
 	return m, nil
 }
 
-func (m model) startSniper() (tea.Model, tea.Cmd) {
-	target := SnipeTarget{
-		CourseCode:  m.sniperCfg[0].Value(),
-		SlotName:    m.sniperCfg[1].Value(),
-		FacultyPref: m.sniperCfg[2].Value(),
+func (m model) resetOp(dry bool) DropOp {
+	return DropOp{Held: m.resetCourse, Registered: m.courses, AllowDrop: m.cfg.AllowDrop && !m.demo, DryRun: dry}
+}
+
+func (m model) startReset(dry bool) (tea.Model, tea.Cmd) {
+	m.resetStage = 3
+	m.resetDry = dry
+	m.steps = nil
+	m.busy = "running"
+	m.opCh = make(chan OpStep, 32)
+	return m, runOpCmd(m.client, m.resetOp(dry), m.opCh)
+}
+
+func (m model) openSections(c Course, held bool) (tea.Model, tea.Cmd) {
+	m.screen = screenSections
+	m.secCourse, m.secHeld = c, held
+	m.secMod, m.secPage, m.secErr, m.secMsg, m.secConfirm, m.secCur = nil, nil, "", "", false, 0
+	m.secFilter.SetValue("")
+	m.secFilter.Focus()
+	m.busy = "loading sections…"
+	return m, sectionsCmd(m.client, c, held, m.demo)
+}
+
+// visibleOptions: sections after the slot/faculty filter, current slot first.
+func (m model) visibleOptions() []ModOption {
+	var opts []ModOption
+	switch {
+	case m.secMod != nil:
+		opts = m.secMod.Options
+	case m.secPage != nil:
+		for _, s := range m.secPage.Theory {
+			opts = append(opts, ModOption{ClassID: s.ClassID, Slot: s.Slot, Venue: s.Venue, Faculty: s.Faculty, Seats: s.Seats, Clash: s.ClashSlot})
+		}
 	}
-	if target.CourseCode == "" || target.SlotName == "" {
-		m.sniperLog = append(m.sniperLog, errStyle.Render("Course code and slot required"))
+	f := strings.TrimSpace(m.secFilter.Value())
+	slotF, facF := "", ""
+	if f != "" {
+		if findSlot(strings.ToUpper(f)) != "" {
+			slotF = f
+		} else {
+			facF = f
+		}
+	}
+	return SortModOptions(FilterModOptions(opts, slotF, facF), m.secCourse.Slot)
+}
+
+func (m model) startSniper() (tea.Model, tea.Cmd) {
+	t := SnipeTarget{
+		CourseCode:  strings.ToUpper(strings.TrimSpace(m.snipeIn[0].Value())),
+		FacultyPref: strings.TrimSpace(m.snipeIn[1].Value()),
+		SlotPref:    strings.ToUpper(strings.TrimSpace(m.snipeIn[2].Value())),
+		LabSlotPref: strings.ToUpper(strings.TrimSpace(m.snipeIn[3].Value())),
+	}
+	for _, ct := range m.cfg.Targets {
+		if strings.EqualFold(ct.CourseCode, t.CourseCode) {
+			t.CourseID, t.ClassID, t.CourseType = ct.CourseID, ct.ClassID, ct.CourseType
+		}
+	}
+	return m.startSniperWith(t)
+}
+
+func (m model) startSniperWith(t SnipeTarget) (tea.Model, tea.Cmd) {
+	if t.CourseCode == "" {
+		m.snipeLog = append(m.snipeLog, errStyle.Render("course code required"))
+		return m, nil
+	}
+	if m.demo {
+		m.snipeLog = append(m.snipeLog, warnStyle.Render("demo mode: sniper disabled"))
 		return m, nil
 	}
 	if m.sniper != nil {
 		m.sniper.Stop()
 	}
-	m.sniper = newSniper(m.client, target, m.cfg.PollMs)
-	m.sniperRunning = true
-	m.sniperLog = append(m.sniperLog, accentStyle.Render(fmt.Sprintf("Starting sniper: %s @ %s (every %dms)", target.CourseCode, target.SlotName, m.cfg.PollMs)))
+	m.sniper = newSniper(m.client, m.cfg, t, m.courses)
 	m.sniper.Start()
-	return m, waitSniperCmd(m.sniper.Events)
+	return m, waitSniper(m.sniper.Events)
 }
 
-func waitSniperCmd(ch <-chan SniperEvent) tea.Cmd {
-	return func() tea.Msg {
-		return sniperTickMsg(<-ch)
-	}
-}
-
-func coursesCmd(c *Client) tea.Cmd {
-	return func() tea.Msg {
-		courses, err := c.getRegisteredCourses()
-		return coursesLoadedMsg{courses: courses, err: err}
-	}
-}
-
-func refreshCaptchaCmd(c *Client) tea.Cmd {
-	return func() tea.Msg {
-		src, _, err := c.getLoginPage()
-		return captchaLoadedMsg{src: src, err: err}
-	}
-}
-
-func (m model) focusInput() (model, tea.Cmd) {
-	for i := range m.inputs {
-		if i == m.focused {
-			m.inputs[i].Focus()
-		} else {
-			m.inputs[i].Blur()
-		}
-	}
-	return m, nil
-}
-
-func (m model) focusSniperInput() (model, tea.Cmd) {
-	for i := range m.sniperCfg {
-		if i == m.sniperFocus {
-			m.sniperCfg[i].Focus()
-		} else {
-			m.sniperCfg[i].Blur()
-		}
-	}
-	return m, nil
-}
-
-func (m model) updateInputs(msg tea.Msg) (tea.Model, tea.Cmd) {
-	var cmds []tea.Cmd
-	switch m.screen {
-	case screenLogin:
-		for i := range m.inputs {
-			var cmd tea.Cmd
-			m.inputs[i], cmd = m.inputs[i].Update(msg)
-			cmds = append(cmds, cmd)
-		}
-	case screenSniper:
-		if !m.sniperRunning {
-			for i := range m.sniperCfg {
-				var cmd tea.Cmd
-				m.sniperCfg[i], cmd = m.sniperCfg[i].Update(msg)
-				cmds = append(cmds, cmd)
-			}
-		}
-	}
-	return m, tea.Batch(cmds...)
-}
-
-// --- View ---
+// ---------- views ----------
 
 func (m model) View() string {
+	var body string
 	switch m.screen {
 	case screenLogin:
-		return m.viewLogin()
+		body = m.viewLogin()
 	case screenHome:
-		return m.viewHome()
+		body = m.viewHome()
 	case screenTimetable:
-		return m.viewTimetable()
+		body = m.viewTimetable()
 	case screenCourses:
-		return m.viewCourses()
-	case screenSniper:
-		return m.viewSniper()
+		body = m.viewCourses()
 	case screenReset:
-		return m.viewReset()
-	case screenDebug:
-		return m.viewDebug()
+		body = m.viewReset()
+	case screenSniper:
+		body = m.viewSniper()
+	case screenDiscover:
+		body = m.viewDiscover()
+	case screenLog:
+		body = m.viewLog()
+	case screenSections:
+		body = m.viewSections()
 	}
-	return ""
+	if m.busy != "" && m.screen != screenReset {
+		body += "\n\n" + m.spin.View() + " " + m.busy
+	}
+	return body
+}
+
+func header(title, help string) string {
+	return titleStyle.Render(title) + "  " + dimStyle.Render(help) + "\n\n"
 }
 
 func (m model) viewLogin() string {
 	var b strings.Builder
-
-	b.WriteString(titleStyle.Render("VTOP Sniper") + " " + dimStyle.Render("vtopregcc.vit.ac.in") + "\n\n")
-
-	if m.loading {
-		b.WriteString(m.spin.View() + " " + m.loadMsg + "\n\n")
-	}
-
-	if m.captchaASCII != "" {
-		b.WriteString(boxStyle.Render(m.captchaASCII) + "\n")
-		b.WriteString(dimStyle.Render("Ctrl+R: refresh captcha") + "\n\n")
-	}
-
-	for i, inp := range m.inputs {
-		label := []string{"Username", "Password", "Captcha"}[i]
-		prefix := "  "
-		if i == m.focused {
-			prefix = "> "
+	b.WriteString(header("VTOP Sniper", "vtopregcc.vit.ac.in/AddDrop"))
+	if m.preview != "" {
+		b.WriteString(boxStyle.Render(m.preview) + "\n")
+		if m.solved.Text != "" {
+			conf := fmt.Sprintf("solver: %s (confidence %.0f%%)", m.solved.Text, m.solved.Confidence*100)
+			if m.solved.Confidence >= captchaSubmitThreshold {
+				b.WriteString(successStyle.Render(conf) + "\n")
+			} else {
+				b.WriteString(dimStyle.Render(conf+" — low, type it yourself or ctrl+r") + "\n")
+			}
 		}
-		b.WriteString(prefix + headerStyle.Render(label) + "\n")
-		b.WriteString("  " + inp.View() + "\n\n")
+		b.WriteString("\n")
 	}
-
+	labels := []string{"Username", "Password", "Captcha"}
+	for i, in := range m.inputs {
+		p := "  "
+		if i == m.focus {
+			p = accentStyle.Render("› ")
+		}
+		b.WriteString(fmt.Sprintf("%s%-9s %s\n", p, headerStyle.Render(labels[i]), in.View()))
+	}
 	if m.loginErr != "" {
-		b.WriteString(errStyle.Render("✗ " + m.loginErr) + "\n")
+		b.WriteString("\n" + errStyle.Render("✗ "+m.loginErr) + "\n")
 	}
-
-	b.WriteString(dimStyle.Render("Tab: next field  Enter: login  Ctrl+R: new captcha  q: quit"))
+	b.WriteString("\n" + dimStyle.Render("enter: next/login  tab: switch field  ctrl+r: new captcha  ctrl+a: auto-login  esc: quit"))
 	return b.String()
 }
 
 func (m model) viewHome() string {
 	var b strings.Builder
-	b.WriteString(titleStyle.Render("VTOP Sniper") + " " + dimStyle.Render("— "+m.cfg.Username) + "\n\n")
-
-	for i, item := range menuItems {
-		if i == m.menuIdx {
-			b.WriteString(activeCell.Render(" › " + item + " ") + "\n")
+	b.WriteString(header("VTOP Sniper", strings.ToUpper(m.inputs[0].Value())))
+	for i, it := range menuItems {
+		if i == m.menu {
+			b.WriteString(selStyle.Render(" › "+it+" ") + "\n")
 		} else {
-			b.WriteString("   " + item + "\n")
+			b.WriteString("   " + it + "\n")
 		}
 	}
-
-	b.WriteString("\n" + dimStyle.Render("↑↓/jk: navigate  Enter: select  q: quit"))
+	if m.sniper != nil && m.sniper.Running() {
+		b.WriteString("\n" + accentStyle.Render("● sniper running"))
+	}
+	if m.coursesErr != "" {
+		b.WriteString("\n" + warnStyle.Render("courses: "+m.coursesErr))
+	} else if len(m.courses) > 0 {
+		b.WriteString("\n" + dimStyle.Render(fmt.Sprintf("%d registered courses", len(m.courses))))
+	}
 	if m.status != "" {
 		b.WriteString("\n" + m.status)
 	}
+	b.WriteString("\n\n" + dimStyle.Render("↑↓/jk move  enter select  q quit"))
 	return b.String()
 }
 
 func (m model) viewTimetable() string {
 	var b strings.Builder
-	b.WriteString(titleStyle.Render("Timetable") + " " + dimStyle.Render("b: back  r: refresh") + "\n\n")
-
-	days := []string{"MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"}
-	periods := []string{"p1", "p2", "p3", "p4", "p5", "p6", "", "p7", "p8", "p9", "p10", "p11", "p12"}
-
-	// Build a slot→course map from loaded courses
-	slotCourse := map[string]string{}
-	for _, c := range m.courses {
-		if c.SlotName != "" {
-			label := c.CourseCode
-			if len(label) > 8 {
-				label = label[:8]
-			}
-			slotCourse[c.SlotName] = label
-		}
-	}
-
-	// Render theory rows
-	b.WriteString(headerStyle.Render("THEORY") + "\n")
-	b.WriteString(renderTimetableGrid(days, periods, theorySlotMap, theoryTimes, slotCourse))
-
-	b.WriteString("\n" + headerStyle.Render("LAB") + "\n")
-	b.WriteString(renderTimetableGrid(days, periods, labSlotMap, labTimes, slotCourse))
-
+	b.WriteString(header("Timetable", "r refresh  b back"))
+	b.WriteString(renderTimetable(m.courses, m.width))
 	if len(m.courses) == 0 {
-		b.WriteString("\n" + warnStyle.Render("No courses loaded. Go to My Courses (r to refresh)."))
+		b.WriteString("\n" + warnStyle.Render("no courses loaded"))
+		if m.coursesErr != "" {
+			b.WriteString(" — " + m.coursesErr)
+		}
 	}
 	return b.String()
 }
 
-func renderTimetableGrid(days, periods []string, slotMap map[string][7]string, times []SlotTime, slotCourse map[string]string) string {
-	var b strings.Builder
-	cellW := 10
-	timeIdx := 0
-
-	// Header: times
-	b.WriteString(fmt.Sprintf("%-4s", ""))
-	for _, p := range periods {
-		if p == "" {
-			b.WriteString(lunchCell.Render(fmt.Sprintf(" %-8s", "LUNCH")))
-		} else if timeIdx < len(times) {
-			t := times[timeIdx]
-			b.WriteString(dimStyle.Render(fmt.Sprintf(" %-9s", t.Start)))
-			timeIdx++
+// renderTimetable draws the VIT grid: each day has a THEORY and a LAB row,
+// 12 periods with lunch between 6 and 7, registered slots highlighted.
+func renderTimetable(courses []Course, width int) string {
+	slotOwner := map[string]Course{}
+	for _, c := range courses {
+		for _, p := range c.SlotParts() {
+			slotOwner[p] = c
 		}
 	}
-	b.WriteString("\n")
-	timeIdx = 0
-
-	for dayIdx, day := range days {
-		b.WriteString(headerStyle.Render(fmt.Sprintf("%-4s", day)))
-		for _, p := range periods {
-			if p == "" {
-				b.WriteString(lunchCell.Render(fmt.Sprintf(" %-8s", "lunch")))
-				continue
-			}
-			slots, ok := slotMap[p]
-			if !ok || dayIdx >= len(slots) {
-				b.WriteString(emptyCell.Render(strings.Repeat(" ", cellW)))
-				continue
-			}
-			slot := slots[dayIdx]
-			course, hasCourse := slotCourse[slot]
-			cell := fmt.Sprintf(" %-8s", slot)
-			if slot == "-" || slot == "" {
-				b.WriteString(emptyCell.Render(cell))
-			} else if hasCourse {
-				b.WriteString(occupiedCell.Render(fmt.Sprintf(" %-8s", course)))
-			} else {
-				b.WriteString(emptyCell.Render(cell))
-			}
+	cw := 9
+	if width > 0 {
+		cw = (width - 12) / 13
+		if cw > 12 {
+			cw = 12
 		}
+		if cw < 5 {
+			cw = 5
+		}
+	}
+	pad := func(s string, w int) string {
+		r := []rune(s)
+		if len(r) > w-1 {
+			r = r[:w-1]
+		}
+		return string(r) + strings.Repeat(" ", w-len(r))
+	}
+	var b strings.Builder
+	b.WriteString(strings.Repeat(" ", 10))
+	for i, t := range theoryTimes {
+		if i == 6 {
+			b.WriteString(lunchStyle.Render(pad("", cw)))
+		}
+		b.WriteString(dimStyle.Render(pad(t.Start, cw)))
+	}
+	b.WriteString("\n")
+	days := []string{"MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"}
+	for d, day := range days {
+		for row, kind := range []string{"TH", "LAB"} {
+			sm := theorySlotMap
+			if row == 1 {
+				sm = labSlotMap
+			}
+			label := "    "
+			if row == 0 {
+				label = day + " "
+			}
+			b.WriteString(headerStyle.Render(label) + dimStyle.Render(pad(kind, 6)))
+			for pi, pk := range periodKeys {
+				if pi == 6 {
+					b.WriteString(lunchStyle.Render(pad("│", cw)))
+				}
+				slot := sm[pk][d]
+				if c, ok := slotOwner[slot]; ok && slot != "-" {
+					st := occTheory
+					if row == 1 {
+						st = occLab
+					}
+					label := c.CourseCode
+					if len(label) > cw-2 && cw > 3 {
+						label = label[len(label)-(cw-2):] // "332L" beats "BCS"
+					}
+					b.WriteString(st.Render(pad(label, cw-1)) + " ")
+				} else {
+					b.WriteString(dimStyle.Render(pad(slot, cw)))
+				}
+			}
+			b.WriteString("\n")
+		}
+	}
+	if len(courses) > 0 {
 		b.WriteString("\n")
+		for _, c := range courses {
+			b.WriteString(fmt.Sprintf("  %-9s %-14s %-10s %s\n", c.CourseCode, c.Slot, c.Venue, dimStyle.Render(c.Faculty)))
+		}
 	}
 	return b.String()
 }
 
 func (m model) viewCourses() string {
 	var b strings.Builder
-	b.WriteString(titleStyle.Render("My Courses") + " " + dimStyle.Render("b: back  r: refresh") + "\n\n")
-
+	b.WriteString(header("My Courses", "↑↓ select  s/enter sections & modify  a attendance reset  r refresh  b back"))
 	if m.coursesErr != "" {
-		b.WriteString(errStyle.Render("Error: " + m.coursesErr) + "\n")
-		b.WriteString(warnStyle.Render("API endpoints not yet confirmed. Run with --debug and share vtop-debug.log.") + "\n")
+		b.WriteString(errStyle.Render(m.coursesErr) + "\n\n")
 	}
-
 	if len(m.courses) == 0 {
-		b.WriteString(dimStyle.Render("No courses loaded. Press r to refresh.") + "\n")
-	} else {
-		headers := []string{"Code", "Title", "Slot", "Venue", "Faculty", "Type"}
-		widths := []int{10, 25, 10, 12, 20, 6}
-
-		// Header
-		for i, h := range headers {
-			b.WriteString(headerStyle.Render(fmt.Sprintf("%-*s", widths[i], h)))
-			b.WriteString(" ")
-		}
-		b.WriteString("\n")
-		b.WriteString(strings.Repeat("─", 90) + "\n")
-
-		for _, c := range m.courses {
-			row := []string{c.CourseCode, c.CourseTitle, c.SlotName, c.Venue, c.Faculty, c.CourseType}
-			for i, v := range row {
-				if len(v) > widths[i] {
-					v = v[:widths[i]-1] + "…"
-				}
-				b.WriteString(fmt.Sprintf("%-*s ", widths[i], v))
-			}
-			b.WriteString("\n")
-		}
+		b.WriteString(dimStyle.Render("no courses loaded (r to refresh)"))
+		return b.String()
 	}
+	b.WriteString(headerStyle.Render(fmt.Sprintf("  %-9s %-28s %-5s %-14s %-9s %s", "CODE", "TITLE", "TYPE", "SLOT", "VENUE", "FACULTY")) + "\n")
+	for i, c := range m.courses {
+		title := c.CourseTitle
+		if len(title) > 27 {
+			title = title[:26] + "…"
+		}
+		line := fmt.Sprintf("  %-9s %-28s %-5s %-14s %-9s %s", c.CourseCode, title, c.CourseType, c.Slot, c.Venue, c.Faculty)
+		if i == m.cur {
+			line = selStyle.Render(line)
+		}
+		b.WriteString(line + "\n")
+	}
+	c := m.courses[m.cur]
+	note := ""
+	if p := coreqPartner(c.CourseCode, m.courses); p != nil {
+		note = "  · co-requisite with " + p.CourseCode + " (portal won't modify these in place)"
+	}
+	b.WriteString("\n" + dimStyle.Render(fmt.Sprintf("courseId=%s  classId=%v%s", orDash(c.CourseID), c.ClassIDs, note)))
 	return b.String()
 }
 
-func (m model) viewSniper() string {
+func orDash(s string) string {
+	if s == "" {
+		return "?"
+	}
+	return s
+}
+
+func (m model) viewSections() string {
 	var b strings.Builder
-	status := dimStyle.Render("IDLE")
-	if m.sniperRunning {
-		status = m.spin.View() + " " + accentStyle.Render("HUNTING")
+	c := m.secCourse
+	mode := "course page (not held)"
+	if m.secHeld {
+		mode = "in-place Modify — you keep your seat until the switch succeeds"
 	}
-	b.WriteString(titleStyle.Render("Sniper") + " " + status + "\n\n")
-
-	labels := []string{"Course Code", "Slot Name", "Faculty Filter"}
-	for i, inp := range m.sniperCfg {
-		prefix := "  "
-		if i == m.sniperFocus && !m.sniperRunning {
-			prefix = "> "
+	b.WriteString(header("Sections · "+c.CourseCode, mode))
+	b.WriteString(fmt.Sprintf("current: %s %s %s\n", accentStyle.Render(orDash(c.Slot)), c.Venue, dimStyle.Render(c.Faculty)))
+	b.WriteString(headerStyle.Render("filter ") + m.secFilter.View() + dimStyle.Render("  (slot like F2, or faculty/venue text)") + "\n\n")
+	if m.secErr != "" {
+		b.WriteString(warnStyle.Render(m.secErr) + "\n")
+		if m.secHeld && coreqPartner(c.CourseCode, m.courses) != nil {
+			b.WriteString(dimStyle.Render("theory/lab pairs can only be changed by delete + re-enrol; use the Sniper or Attendance Reset") + "\n")
 		}
-		b.WriteString(prefix + headerStyle.Render(labels[i]) + "\n")
-		b.WriteString("  " + inp.View() + "\n\n")
+		b.WriteString("\n" + dimStyle.Render("esc back  ctrl+r reload"))
+		return b.String()
 	}
-
-	b.WriteString(dimStyle.Render(fmt.Sprintf("Poll interval: %dms  ", m.cfg.PollMs)))
-	if m.sniperRunning {
-		b.WriteString(warnStyle.Render("x: stop"))
-	} else {
-		b.WriteString(accentStyle.Render("s: start sniper"))
+	opts := m.visibleOptions()
+	cur := ""
+	if m.secMod != nil {
+		cur = bareClassID(m.secMod.OldClassID)
 	}
-	b.WriteString("  " + dimStyle.Render("b: back") + "\n\n")
-
-	// Log
-	maxLines := m.height - 20
-	if maxLines < 5 {
-		maxLines = 5
+	b.WriteString(headerStyle.Render(fmt.Sprintf("  %-10s %-9s %-24s %5s", "SLOT", "VENUE", "FACULTY", "SEATS")) + "\n")
+	n := m.height - 14
+	if n < 8 {
+		n = 8
 	}
 	start := 0
-	if len(m.sniperLog) > maxLines {
-		start = len(m.sniperLog) - maxLines
+	if m.secCur >= n {
+		start = m.secCur - n + 1
 	}
-	for _, line := range m.sniperLog[start:] {
+	for i := start; i < len(opts) && i < start+n; i++ {
+		o := opts[i]
+		tag := ""
+		switch {
+		case bareClassID(o.ClassID) == cur:
+			tag = " ← you"
+		case strings.Join(splitSlot(o.Slot), "+") == strings.Join(splitSlot(c.Slot), "+"):
+			tag = " same slot"
+		}
+		if h := clashingHeld(o.Slot, c.CourseCode, m.courses); h != "" && tag == "" {
+			tag = " clashes " + h
+		}
+		fac := o.Faculty
+		if len(fac) > 24 {
+			fac = fac[:23] + "…"
+		}
+		line := fmt.Sprintf("  %-10s %-9s %-24s %5d%s", o.Slot, o.Venue, fac, o.Seats, tag)
+		switch {
+		case i == m.secCur:
+			line = selStyle.Render(line)
+		case o.Seats <= 0 || strings.Contains(tag, "clashes"):
+			line = dimStyle.Render(line)
+		case strings.Contains(tag, "same slot"):
+			line = successStyle.Render(line)
+		}
 		b.WriteString(line + "\n")
 	}
+	if len(opts) == 0 {
+		b.WriteString(dimStyle.Render("  nothing matches the filter") + "\n")
+	}
+	b.WriteString("\n")
+	if m.secMsg != "" {
+		b.WriteString(m.secMsg + "\n")
+	}
+	if m.secConfirm && m.secCur < len(opts) {
+		o := opts[m.secCur]
+		b.WriteString(errStyle.Render(fmt.Sprintf("Switch %s to %s %s (%s)? Press Y to confirm, any other key cancels.", c.CourseCode, o.Slot, o.Venue, o.Faculty)))
+		return b.String()
+	}
+	help := "type to filter  ctrl+w watch & auto-grab  ctrl+r reload  esc back"
+	if m.secMod != nil {
+		help = "enter switch now  " + help
+	}
+	help = "↑↓ select  " + help
+	b.WriteString(dimStyle.Render(help))
 	return b.String()
+}
+
+func clashingHeld(slot, except string, held []Course) string {
+	for _, h := range held {
+		if h.CourseCode != except && slotsClash(h.Slot, slot) {
+			return h.CourseCode
+		}
+	}
+	return ""
 }
 
 func (m model) viewReset() string {
 	var b strings.Builder
-	b.WriteString(titleStyle.Render("Attendance Reset") + "\n\n")
-
-	if m.resetDone {
-		for _, step := range m.resetSteps {
-			icon := successStyle.Render("✓")
-			if step.Status == "failed" || step.Status == "FAILED" {
-				icon = errStyle.Render("✗")
-			} else if step.Status == "warn" {
-				icon = warnStyle.Render("!")
-			}
-			line := fmt.Sprintf("%s %-20s %s", icon, step.Step, step.Status)
-			if step.Err != nil {
-				line += " — " + errStyle.Render(step.Err.Error())
-			}
-			b.WriteString(line + "\n")
+	c := m.resetCourse
+	b.WriteString(header("Attendance Reset", c.CourseCode+" "+c.Slot))
+	switch m.resetStage {
+	case 1, 2:
+		b.WriteString("Drops " + accentStyle.Render(c.CourseCode) + " and re-registers the SAME class immediately.\n\n")
+		b.WriteString(headerStyle.Render("Plan:") + "\n")
+		cid := "?"
+		if len(c.ClassIDs) > 0 {
+			cid = bareClassID(c.ClassIDs[0])
 		}
-		b.WriteString("\n" + dimStyle.Render("b: back"))
-		return b.String()
-	}
-
-	if m.loading {
-		b.WriteString(m.spin.View() + " " + m.loadMsg + "\n")
-		return b.String()
-	}
-
-	b.WriteString(warnStyle.Render("⚠  This will DROP and immediately RE-ADD the course.") + "\n")
-	b.WriteString(warnStyle.Render("   Attendance resets. This window is 1-2 days only.") + "\n\n")
-
-	b.WriteString("Select course to reset:\n")
-	for i, c := range m.courses {
-		prefix := "  "
-		if c.CourseCode == m.resetCourse.CourseCode {
-			prefix = "> "
+		b.WriteString(fmt.Sprintf("  1. drop      courseId=%s\n  2. reload    course page (it appears once dropped)\n  3. register  class %s (%s %s) with the page's own Register request\n  4. verify    View/Modify shows the same class\n\n", orDash(c.CourseID), cid, c.Slot, c.Venue))
+		if err := m.resetOp(false).Preflight(); err != nil {
+			b.WriteString(errStyle.Render("BLOCKED: "+err.Error()) + "\n\n")
+			b.WriteString(dimStyle.Render("d dry-run  b back"))
+		} else if m.resetStage == 1 {
+			b.WriteString(warnStyle.Render("A snapshot is saved before anything is sent.") + "\n\n")
+			b.WriteString(accentStyle.Render("enter") + " continue   " + accentStyle.Render("d") + " dry-run   " + dimStyle.Render("b back"))
+		} else {
+			b.WriteString(errStyle.Render(fmt.Sprintf("Really drop and re-add %s now? Press Y (shift+y) to confirm, any other key cancels.", c.CourseCode)))
 		}
-		_ = i
-		b.WriteString(prefix + c.CourseCode + " " + dimStyle.Render(c.SlotName+" "+c.Venue) + "\n")
-	}
-
-	b.WriteString("\n")
-	if !m.resetConfirm {
-		b.WriteString(accentStyle.Render("Press Enter to confirm reset, n to cancel"))
-	} else {
-		b.WriteString(warnStyle.Render("CONFIRM: Drop and re-add " + m.resetCourse.CourseCode + "? (y/n)"))
+	case 3, 4:
+		for _, s := range m.steps {
+			b.WriteString(fmtStep(s) + "\n")
+		}
+		if m.resetStage == 3 {
+			b.WriteString("\n" + m.spin.View() + " working — keys are locked until this finishes")
+		} else {
+			b.WriteString("\n")
+			switch {
+			case m.opErr != nil:
+				b.WriteString(errStyle.Render("ended with error: " + m.opErr.Error()))
+			case m.resetDry:
+				b.WriteString(successStyle.Render("dry run complete — nothing was sent"))
+			default:
+				b.WriteString(successStyle.Render("done"))
+			}
+			b.WriteString("\n" + dimStyle.Render("enter/b back"))
+		}
 	}
 	return b.String()
 }
 
-func (m model) viewDebug() string {
+func fmtStep(s OpStep) string {
+	icon := successStyle.Render("✓")
+	switch s.Status {
+	case "warn":
+		icon = warnStyle.Render("!")
+	case "failed":
+		icon = errStyle.Render("✗")
+	case "CRITICAL":
+		icon = errStyle.Render("‼")
+	}
+	took := ""
+	if s.Took > 0 {
+		took = dimStyle.Render(" " + s.Took.Round(time.Millisecond).String())
+	}
+	d := s.Detail
+	if s.Status == "CRITICAL" {
+		d = errStyle.Render(d)
+	}
+	return fmt.Sprintf("%s %-12s %s%s", icon, s.Step, d, took)
+}
+
+func (m model) viewSniper() string {
 	var b strings.Builder
-	b.WriteString(titleStyle.Render("Debug Log") + " " + dimStyle.Render("b: back") + "\n\n")
-	b.WriteString(dimStyle.Render("See vtop-debug.log for full details.") + "\n\n")
-
-	maxLines := m.height - 6
-	start := 0
-	if len(m.debugLines) > maxLines {
-		start = len(m.debugLines) - maxLines
+	running := m.sniper != nil && m.sniper.Running()
+	state := dimStyle.Render("idle")
+	if running {
+		state = m.spin.View() + accentStyle.Render(" hunting")
 	}
-	for _, line := range m.debugLines[start:] {
-		b.WriteString(line + "\n")
+	b.WriteString(titleStyle.Render("Sniper") + "  " + state + "\n\n")
+	labels := []string{"Course", "Faculty", "Slot", "Lab slot"}
+	for i, in := range m.snipeIn {
+		p := "  "
+		if i == m.snipeFocus && !running {
+			p = accentStyle.Render("› ")
+		}
+		b.WriteString(fmt.Sprintf("%s%-9s %s\n", p, headerStyle.Render(labels[i]), in.View()))
+	}
+	b.WriteString("\n" + dimStyle.Render("Course you hold → switches in place via Modify (never drops). Course you don't hold → registers. Blank slot = your current slot.") + "\n")
+	b.WriteString(dimStyle.Render(fmt.Sprintf("poll %dms   ", m.cfg.PollMs)))
+	if running {
+		b.WriteString(warnStyle.Render("ctrl+x/esc stop"))
+	} else {
+		b.WriteString(accentStyle.Render("ctrl+s start") + dimStyle.Render("   tab next field   esc back"))
+	}
+	b.WriteString("\n\n")
+	n := m.height - 16
+	if n < 6 {
+		n = 6
+	}
+	start := 0
+	if len(m.snipeLog) > n {
+		start = len(m.snipeLog) - n
+	}
+	for _, l := range m.snipeLog[start:] {
+		b.WriteString(l + "\n")
 	}
 	return b.String()
 }
 
-// --- Helpers ---
-
-func formatSniperEvent(ev SniperEvent) string {
-	t := ev.At.Format("15:04:05")
-	if ev.Err != nil {
-		return t + " " + errStyle.Render("ERR: "+ev.Err.Error())
+func formatEvent(ev SniperEvent) string {
+	t := dimStyle.Render(ev.At.Format("15:04:05.000"))
+	switch ev.Level {
+	case "ok":
+		return t + " " + successStyle.Render(ev.Msg)
+	case "warn":
+		return t + " " + warnStyle.Render(ev.Msg)
+	case "err":
+		return t + " " + errStyle.Render(ev.Msg)
 	}
-	if ev.Found {
-		return t + " " + successStyle.Render("FOUND "+ev.Course+" "+ev.Slot+" — "+ev.Faculty)
-	}
-	return t + " " + dimStyle.Render("…scanning")
+	return t + " " + ev.Msg
 }
 
-func buildCourseTable(courses []Course, width int) table.Model {
-	cols := []table.Column{
-		{Title: "Code", Width: 10},
-		{Title: "Slot", Width: 8},
-		{Title: "Venue", Width: 12},
-		{Title: "Faculty", Width: 20},
+func (m model) viewDiscover() string {
+	var b strings.Builder
+	b.WriteString(header("Discover", "read-only crawl of the portal's views"))
+	b.WriteString("Saves the pages you can see after login and lists every endpoint the portal's own\n")
+	b.WriteString("scripts reference. Only view/get pages are requested — nothing that registers,\n")
+	b.WriteString("drops or edits is ever called.\n\n")
+	abs, _ := filepath.Abs(m.discoverOut)
+	b.WriteString("Output: " + accentStyle.Render(abs) + "\n")
+	b.WriteString(warnStyle.Render("The dump contains your registration pages — review before sharing.") + "\n\n")
+	if m.discoverRep != nil {
+		r := m.discoverRep
+		b.WriteString(successStyle.Render(fmt.Sprintf("fetched %d views, skipped %d unsafe endpoints", len(r.fetched), len(r.skipped))) + "\n")
+		if len(r.skipped) > 0 {
+			b.WriteString(dimStyle.Render("not called: "+strings.Join(r.skipped, ", ")) + "\n")
+		}
+		for _, e := range r.errors {
+			b.WriteString(warnStyle.Render(e) + "\n")
+		}
+		b.WriteString("see endpoints.txt in the output folder\n")
 	}
-	rows := make([]table.Row, 0, len(courses))
-	for _, c := range courses {
-		rows = append(rows, table.Row{c.CourseCode, c.SlotName, c.Venue, c.Faculty})
+	if m.discoverErr != nil {
+		b.WriteString(errStyle.Render(m.discoverErr.Error()) + "\n")
 	}
-	t := table.New(table.WithColumns(cols), table.WithRows(rows), table.WithHeight(10))
-	return t
+	if m.demo {
+		b.WriteString(dimStyle.Render("(disabled in demo mode)"))
+	} else if m.busy == "" {
+		b.WriteString(accentStyle.Render("enter") + " run   " + dimStyle.Render("b back"))
+	}
+	return b.String()
 }
 
-// Ensure spin is updated in sniper view
-func (m *model) tickSniper() tea.Cmd {
-	if m.sniperRunning {
-		return m.spin.Tick
+func (m model) viewLog() string {
+	var b strings.Builder
+	b.WriteString(header("Log", "b back"))
+	n := m.height - 4
+	if n < 10 {
+		n = 10
 	}
-	return nil
+	for _, l := range m.logs.Tail(n) {
+		b.WriteString(l + "\n")
+	}
+	return b.String()
 }
 
-func now() time.Time { return time.Now() }
+// demoCourses mirrors a real timetable, for --demo (offline UI check).
+func demoCourses() []Course {
+	mk := func(code, typ, slot, venue string) Course {
+		return Course{CourseCode: code, CourseType: typ, Slot: slot, Venue: venue,
+			CourseID: "CH_" + code + "_00100", CourseCat: "PCC", ClassIDs: []string{"CH20262705" + fmt.Sprintf("%05d", len(code+slot)*137)}}
+	}
+	return []Course{
+		mk("BCSE332L", "TH", "A2+TA2", "AB3-603"),
+		mk("BSTS302P", "SS", "F2+TF2", "AB3-509"),
+		mk("BCSE309L", "TH", "D2+TD2", "AB3-604"),
+		mk("BCSE307L", "TH", "B2+TB2", "AB3-604"),
+		mk("BCSE418L", "TH", "G2", "AB3-513"),
+		mk("BMGT102L", "TH", "E2+TE2", "AB3-503"),
+		mk("BCSE419L", "TH", "C2+TC2", "AB3-513"),
+		mk("BCSE419P", "LO", "L3+L4", "AB1-208"),
+		mk("BCSE332P", "LO", "L9+L10", "AB1-307"),
+		mk("BCSE307P", "LO", "L15+L16", "AB1-208"),
+		mk("BCSE309P", "LO", "L27+L28", "AB1-210"),
+	}
+}
+
+// demoModify fakes a Modify screen (shape copied from a live soft-skills course).
+func demoModify(c Course) *ModifyPage {
+	rows := []struct {
+		slot, venue, fac string
+		seats            int
+	}{
+		{"C2+TC2", "AB2-304", "FACE (APT)", 42}, {"D2+TD2", "AB3-504", "FACE (APT)", 38},
+		{"D1+TD1", "AB3-503", "FACE (APT)", 25}, {"F2+TF2", "AB3-605", "FACE (APT)", 4},
+		{"F2+TF2", "AB3-603", "FACE (APT)", 2}, {"F2+TF2", "AB3-609", "FACE (APT)", 1},
+		{"D1+TD1", "AB3-406", "ETHNUS (APT)", 1}, {c.Slot, c.Venue, "CURRENT", 0},
+	}
+	m := &ModifyPage{OldClassID: "CH2026270500000", GCourseType: c.CourseType, MailOTP: "x"}
+	for i, r := range rows {
+		id := fmt.Sprintf("CH20262705%05d", i+1)
+		if r.fac == "CURRENT" {
+			id = m.OldClassID
+		}
+		m.Options = append(m.Options, ModOption{Value: id + "," + c.CourseID + ",SS,", ClassID: id, Slot: r.slot, Venue: r.venue, Faculty: r.fac, Seats: r.seats})
+	}
+	return m
+}

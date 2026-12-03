@@ -1,5 +1,9 @@
+hayha-ffcs
+hayha-ffcs.exe
 vtop-sniper
 vtop-sniper.exe
 vtop-debug.log
 .vtop-sniper.json
+vtop-discovery-*/
 *.test
+dump/
