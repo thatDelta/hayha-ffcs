@@ -19,7 +19,7 @@ CGO_ENABLED=0 go build -o hayha-ffcs .
 ```bash
 ./hayha-ffcs                     # TUI
 ./hayha-ffcs --demo              # TUI on offline sample data (nothing sent)
-./hayha-ffcs --discover out-dir  # log in, save read-only pages + endpoint list, exit
+./hayha-ffcs --discover out-dir  # dev: crawl read-only pages + list endpoints (CLI only)
 ./hayha-ffcs --debug             # log every request to vtop-debug.log (password redacted)
 ./hayha-ffcs --reset-all --dry-run   # plan for resetting every course, nothing dropped
 ./hayha-ffcs --reset-all             # drop + re-add each course in turn, with timings (type RESET to start)
@@ -43,6 +43,14 @@ Read from the portal's own page scripts in a logged-in session. Nothing was subm
 | course sections | `processCourseRegistration` `courseId, page=1, searchType=0, searchVal=NONE`. Radios `classnbr1` = `GEN/<classId>` with `<span>seats</span>`. Hidden `clashSlots1`. Hidden fields for everything else. **Hidden for courses you hold** |
 | register | `processRegisterCourse`, rebuilt exactly like the page's `registerCourse()`. That includes `courseCat=undefined` and clashSlot = the *first* `#clashSlots1` + "," |
 | in-place change | `editRegisteredSlots` → `UpdateRegisteredSlots` (`newCourseDetail, oldClassId, mailOTP` taken from the page, `gCourseType, courseOption1`) |
+
+## Browse courses (read-only)
+
+Menu → **Browse courses** → a category (your own list from the portal) → a course → its sections with live seats, clash warnings, and ◀ you / ≡ same-slot markers. Press `enter` on a section to see the labs that go with it, then:
+- `a` **add** it (only when it fits your timetable; nothing is dropped)
+- `x` **swap**: drops the one clashing course (and its lab) and takes this section. It re-checks the seat first and restores the old course if the target fails. Needs `allow_drop`.
+- `w` **watch**: snipes it, with the swap course filled in when it clashes
+- `c` **cart**: adds it to the timetable preview only (Timetable → `p` to preview, `x` to clear). Courses a swap would remove are hidden, cart sections show in pink, and clashes show in red.
 
 ## Sections & in-place modify (My Courses → `s`)
 

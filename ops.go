@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -141,6 +142,15 @@ func (op DropOp) Run(c *Client, emit func(OpStep)) error {
 	emit(OpStep{Step: "snapshot", Status: "ok", Detail: snap})
 	emit(OpStep{Step: "preflight", Status: "ok", Detail: plan})
 
+	// Fast path: select your theory directly (the radio's parameters are
+	// courseId, faculty ERP, TH, classId, page — all on View/Modify) and
+	// build the register request BEFORE dropping, if the portal shows it
+	// while you hold the course.
+	pre, preURL := prebuildRegister(c, th, classID, labClass)
+	if pre != nil {
+		emit(OpStep{Step: "prebuild", Status: "ok", Detail: "register request ready before the drop"})
+	}
+
 	dropped, err := dropCourse(c, th, emit)
 	if err != nil {
 		return err
@@ -148,6 +158,25 @@ func (op DropOp) Run(c *Client, emit func(OpStep)) error {
 
 	t1 := time.Now()
 	if dropped {
+		if pre != nil {
+			res, err := c.RegisterForm(preURL, pre)
+			if err == nil && res.OK && !res.Already {
+				emit(OpStep{Step: "re-add", Status: "ok", Detail: res.Msg + " (prebuilt)", Took: time.Since(t1)})
+				return verifyHeld(c, th, classID, lab, labClass, emit)
+			}
+			emit(OpStep{Step: "re-add", Status: "warn", Detail: "prebuilt request not accepted (" + errMsg(res, err) + ")", Took: time.Since(t1)})
+		}
+		// select the theory now (no course-page reload) and register
+		if p, lab2 := selectDirect(c, th, classID, labClass); p != nil {
+			if sec := p.FindClass(classID); sec != nil {
+				res, err := c.RegisterForm(firstNonEmpty(p.RegisterURL, c.ep.Register), p.RegisterForm(*sec, lab2))
+				if err == nil && res.OK && !res.Already {
+					emit(OpStep{Step: "re-add", Status: "ok", Detail: res.Msg + " (direct select)", Took: time.Since(t1)})
+					return verifyHeld(c, th, classID, lab, labClass, emit)
+				}
+				emit(OpStep{Step: "re-add", Status: "warn", Detail: "direct select not accepted (" + errMsg(res, err) + ")", Took: time.Since(t1)})
+			}
+		}
 		if cp, saved, ok := c.loadForm(th.CourseID); ok {
 			res, _, err := c.registerSection(cp, cachedSection(cp, classID), labClass, "", nil)
 			if err == nil && res.OK && !res.Already {
@@ -296,4 +325,79 @@ func verifyHeld(c *Client, th Course, classID string, lab *Course, labClass stri
 	}
 	emit(OpStep{Step: "verify", Status: "ok", Detail: th.CourseCode + " registered in the same class (" + th.Slot + ")" + map[bool]string{true: " with its lab", false: ""}[lab != nil], Took: time.Since(t)})
 	return nil
+}
+
+// theoryRadio rebuilds the theory radio's parameters from View/Modify data:
+// data-parameter1..5 = courseId, faculty ERP, TH, classId, page (verified on
+// the live course page, 2026-12-03).
+func theoryRadio(th Course, classID string) Section {
+	return Section{ClassID: "GEN/" + classID, ERP: th.ERP, Attrs: map[string]string{
+		"data-parameter1": th.CourseID, "data-parameter2": th.ERP,
+		"data-parameter3": "TH", "data-parameter4": classID, "data-parameter5": "1",
+	}}
+}
+
+// selectDirect selects your theory without loading the course page and
+// returns that page (plus your lab on it, for theory+lab courses). nil when
+// the portal didn't show the class (e.g. hidden because you hold it).
+func selectDirect(c *Client, th Course, classID, labClass string) (*CoursePage, *Section) {
+	if th.ERP == "" || th.CourseID == "" {
+		return nil, nil
+	}
+	p, err := c.SelectTheory(theoryRadio(th, classID))
+	if err != nil || p.FindClass(classID) == nil || p.RegisterURL == "" {
+		return nil, nil
+	}
+	if labClass == "" {
+		return p, nil
+	}
+	l := pickLab(p, labClass, "", nil)
+	if l == nil {
+		return nil, nil
+	}
+	return p, l
+}
+
+func prebuildRegister(c *Client, th Course, classID, labClass string) (url.Values, string) {
+	p, lab := selectDirect(c, th, classID, labClass)
+	if p == nil {
+		return nil, ""
+	}
+	sec := p.FindClass(classID)
+	return p.RegisterForm(*sec, lab), firstNonEmpty(p.RegisterURL, c.ep.Register)
+}
+
+// ResetCourse resets attendance on one course with the gentlest method that
+// works: soft skills and theory-only courses switch to a free section and
+// straight back (Modify — never dropped, no allow_drop needed); theory+lab
+// pairs, and theory-only courses with no free section, drop and re-add.
+// Soft skills are never dropped.
+func ResetCourse(c *Client, held Course, registered []Course, allowDrop, dry bool, emit func(OpStep)) error {
+	if coreqPartner(held.CourseCode, registered) == nil {
+		mop := ModResetOp{Held: held, Registered: registered}
+		if dry {
+			tmp, perr := mop.Plan(c)
+			switch {
+			case perr == nil:
+				emit(OpStep{Step: "plan", Status: "ok", Detail: fmt.Sprintf("Modify: switch to %s %s %s (%d free) and straight back — never dropped", tmp.Slot, tmp.Venue, tmp.Faculty, tmp.Seats)})
+				emit(OpStep{Step: "dry-run", Status: "ok", Detail: "nothing was sent"})
+				return nil
+			case held.CourseType == "SS":
+				emit(OpStep{Step: "plan", Status: "skip", Detail: "soft skills can't be dropped and " + perr.Error() + " — would be skipped"})
+				return nil
+			}
+			emit(OpStep{Step: "plan", Status: "ok", Detail: "Modify not possible (" + perr.Error() + ") — would drop and re-add"})
+		} else {
+			err := mop.Run(c, emit)
+			if !errors.Is(err, errNoTempSection) {
+				return err
+			}
+			if held.CourseType == "SS" {
+				emit(OpStep{Step: "skip", Status: "skip", Detail: "soft skills can't be dropped and there's no section to switch through"})
+				return nil
+			}
+			emit(OpStep{Step: "method", Status: "warn", Detail: "Modify not possible — dropping and re-adding instead"})
+		}
+	}
+	return DropOp{Held: held, Registered: registered, AllowDrop: allowDrop, DryRun: dry}.Run(c, emit)
 }

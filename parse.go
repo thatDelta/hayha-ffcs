@@ -24,6 +24,7 @@ var (
 	reInt         = regexp.MustCompile(`-?\d+`)
 	reModifyParam = regexp.MustCompile(`data-parameter1="([A-Z]{2}\d{11,15})/([A-Z]{2}_[A-Z0-9]{4,14}_\d{5})/([A-Z]+)"`)
 	reTrailingERP = regexp.MustCompile(`\s*-\s*(?:\d{4,6}|[A-Z]{3,6})$`)
+	reERP         = regexp.MustCompile(`\s-\s*(\d{4,6})\s*$`)
 	reSwalTitle   = regexp.MustCompile(`swal\(\s*(?:\{[^}]*?title\s*:\s*)?["']([^"']{3,200})["']`)
 )
 
@@ -269,6 +270,9 @@ func parseRegistered(body string) []Course {
 			}
 			if c.Venue == "" {
 				c.Venue = reVenue.FindString(cell(r, hdr, "class"))
+			}
+			if m := reERP.FindStringSubmatch(c.Faculty); m != nil {
+				c.ERP = m[1]
 			}
 			c.Faculty = reTrailingERP.ReplaceAllString(c.Faculty, "")
 			if c.Slot == "" {

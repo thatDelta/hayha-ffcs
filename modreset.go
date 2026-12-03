@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -95,6 +96,26 @@ func (op ModResetOp) Run(c *Client, emit func(OpStep)) error {
 		emit(OpStep{Step: "switch away", Status: "ok", Detail: msg, Took: time.Since(t1)})
 	}
 
+	// fast back: the first Modify page already lists your own class, so the
+	// switch-back request is built from it (old class = the temp one).
+	var ownOpt *ModOption
+	for i := range m.Options {
+		if bareClassID(m.Options[i].ClassID) == own {
+			ownOpt = &m.Options[i]
+		}
+	}
+	if err == nil && ownOpt != nil && strings.Contains(m.OldClassID, own) {
+		mb := *m
+		mb.OldClassID = strings.Replace(m.OldClassID, own, bareClassID(temp.ClassID), 1)
+		msg, berr := c.postUpdate(&mb, *ownOpt)
+		if berr == nil && c.holdsClass(h.CourseCode, own) {
+			emit(OpStep{Step: "switch back", Status: "ok", Detail: msg + " (prebuilt)", Took: time.Since(t1)})
+			emit(OpStep{Step: "verify", Status: "ok", Detail: h.CourseCode + " back in your own class (" + h.Slot + ")"})
+			return nil
+		}
+		emit(OpStep{Step: "switch back", Status: "warn", Detail: "prebuilt switch-back not accepted (" + errMsg(RegisterResult{Msg: msg}, berr) + "), reopening Modify", Took: time.Since(t1)})
+	}
+
 	// back: open Modify from the temp class and pick your original class
 	away := h
 	away.ClassIDs = []string{temp.ClassID}
@@ -165,4 +186,17 @@ func (op ModResetOp) Plan(c *Client) (*ModOption, error) {
 		return t, nil
 	}
 	return nil, errNoTempSection
+}
+
+func (c *Client) holdsClass(code, classID string) bool {
+	courses, _, err := c.RegisteredCourses()
+	if err != nil {
+		return false
+	}
+	for _, cr := range courses {
+		if cr.CourseCode == code && len(cr.ClassIDs) > 0 && bareClassID(cr.ClassIDs[0]) == bareClassID(classID) {
+			return true
+		}
+	}
+	return false
 }

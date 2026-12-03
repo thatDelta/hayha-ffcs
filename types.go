@@ -16,6 +16,7 @@ type Course struct {
 	Faculty     string
 	CourseID    string   // e.g. CH_BCSE332L_00100 (portal internal id)
 	ClassIDs    []string // e.g. CH2026279901543 (from the View/Modify buttons)
+	ERP         string   // faculty employee id ("NAME - 52299"), used to select the theory directly
 }
 
 // SlotParts splits "A2+TA2" into ["A2","TA2"].

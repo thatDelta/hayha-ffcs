@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -22,24 +21,38 @@ const (
 	screenCourses
 	screenReset
 	screenSniper
-	screenDiscover
 	screenLog
 	screenSections
+	screenBrowseCats
+	screenBrowseList
 )
 
 var (
-	titleStyle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("12"))
-	headerStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("6"))
-	successStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("10"))
-	warnStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("11"))
-	errStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("9")).Bold(true)
-	dimStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
-	accentStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("14"))
-	boxStyle     = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(0, 1)
-	selStyle     = lipgloss.NewStyle().Background(lipgloss.Color("4")).Foreground(lipgloss.Color("15")).Bold(true)
-	occTheory    = lipgloss.NewStyle().Background(lipgloss.Color("2")).Foreground(lipgloss.Color("0"))
-	occLab       = lipgloss.NewStyle().Background(lipgloss.Color("3")).Foreground(lipgloss.Color("0"))
-	lunchStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
+	cPurple = lipgloss.Color("141")
+	cCyan   = lipgloss.Color("86")
+	cGreen  = lipgloss.Color("114")
+	cYellow = lipgloss.Color("221")
+	cRed    = lipgloss.Color("203")
+	cDim    = lipgloss.Color("244")
+	cPink   = lipgloss.Color("212")
+
+	titleStyle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("231")).Background(lipgloss.Color("98")).Padding(0, 1)
+	brandStyle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("231")).Background(lipgloss.Color("54")).Padding(0, 1)
+	headerStyle  = lipgloss.NewStyle().Bold(true).Foreground(cCyan)
+	successStyle = lipgloss.NewStyle().Foreground(cGreen)
+	warnStyle    = lipgloss.NewStyle().Foreground(cYellow)
+	errStyle     = lipgloss.NewStyle().Foreground(cRed).Bold(true)
+	dimStyle     = lipgloss.NewStyle().Foreground(cDim)
+	accentStyle  = lipgloss.NewStyle().Foreground(cPurple).Bold(true)
+	keyStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("231")).Background(lipgloss.Color("60")).Padding(0, 1)
+	boxStyle     = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(cPurple).Padding(0, 1)
+	frameStyle   = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("60")).Padding(0, 1)
+	selStyle     = lipgloss.NewStyle().Background(lipgloss.Color("98")).Foreground(lipgloss.Color("231")).Bold(true)
+	occTheory    = lipgloss.NewStyle().Background(lipgloss.Color("29")).Foreground(lipgloss.Color("231"))
+	occLab       = lipgloss.NewStyle().Background(lipgloss.Color("136")).Foreground(lipgloss.Color("231"))
+	occCart      = lipgloss.NewStyle().Background(cPink).Foreground(lipgloss.Color("16")).Bold(true)
+	occClash     = lipgloss.NewStyle().Background(cRed).Foreground(lipgloss.Color("231")).Bold(true)
+	lunchStyle   = lipgloss.NewStyle().Foreground(cYellow)
 )
 
 // ---------- messages ----------
@@ -71,10 +84,6 @@ type switchMsg struct {
 type opStepMsg OpStep
 type opDoneMsg struct{ err error }
 type sniperMsg SniperEvent
-type discoverMsg struct {
-	rep discoveryReport
-	err error
-}
 type tickMsg time.Time
 
 // ---------- model ----------
@@ -135,15 +144,30 @@ type model struct {
 	secErr     string
 	secMsg     string
 
-	// discover
-	discoverOut string
-	discoverRep *discoveryReport
-	discoverErr error
+	// sections: chosen theory (course page, not held) and its labs
+	secBack   screen
+	secTheory string
+	secSel    *CoursePage
+	secLabCur int
+	secAction string
+
+	// browse
+	cats       []Category
+	catCur     int
+	list       []ListedCourse
+	listCat    Category
+	listCur    int
+	listFilter textinput.Model
+	listErr    string
+
+	// cart (timetable preview only)
+	cart      []cartItem
+	ttPreview bool
 
 	keepAliveStop chan struct{}
 }
 
-var menuItems = []string{"Timetable", "My Courses (sections / modify / reset)", "Sniper", "Discover (read-only)", "Log", "Logout"}
+var menuItems = []string{"◷  Timetable", "▤  My Courses", "⌕  Browse courses", "⌖  Sniper", "≡  Log", "⏻  Logout"}
 
 func newInput(ph string, width, limit int) textinput.Model {
 	t := textinput.New()
@@ -182,11 +206,11 @@ func initialModel(cfg Config, client *Client, logs *logBuf, demo bool) model {
 		si[4].SetValue(t.SwapOut)
 	}
 	sf := newInput("slot filter, e.g. F2 (blank = all)", 24, 20)
+	lf := newInput("code or title", 30, 40)
 
 	m := model{screen: screenLogin, cfg: cfg, client: client, logs: logs, demo: demo, spin: sp,
 		remember: cfg.Username != "" && cfg.Password != "" && savedPassword(),
-		inputs:   []textinput.Model{un, pw, cp}, snipeIn: si, secFilter: sf,
-		discoverOut: "vtop-discovery-" + time.Now().Format("20060102-150405")}
+		inputs:   []textinput.Model{un, pw, cp}, snipeIn: si, secFilter: sf, listFilter: lf}
 	if cfg.Username == "" {
 		m.focus = 0
 	} else if cfg.Password == "" {
@@ -275,10 +299,10 @@ func switchCmd(c *Client, course Course, mod *ModifyPage, opt ModOption) tea.Cmd
 	}
 }
 
-func runOpCmd(c *Client, op DropOp, ch chan OpStep) tea.Cmd {
+func runOpCmd(c *Client, run func(*Client, func(OpStep)) error, ch chan OpStep) tea.Cmd {
 	return func() tea.Msg {
 		go func() {
-			err := op.Run(c, func(s OpStep) { ch <- s })
+			err := run(c, func(s OpStep) { ch <- s })
 			ch <- OpStep{Step: "__done__", Detail: errString(err)}
 			close(ch)
 		}()
@@ -304,13 +328,6 @@ func waitOp(ch chan OpStep) tea.Cmd {
 
 func waitSniper(ch chan SniperEvent) tea.Cmd {
 	return func() tea.Msg { return sniperMsg(<-ch) }
-}
-
-func discoverCmd(c *Client, dir string, logs *logBuf) tea.Cmd {
-	return func() tea.Msg {
-		rep, err := Discover(c, dir, func(s string) { logs.Printf("discover: %s", s) })
-		return discoverMsg{rep: rep, err: err}
-	}
 }
 
 func errString(err error) string {
@@ -461,9 +478,42 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, tea.Batch(cmds...)
 
-	case discoverMsg:
+	case catsMsg:
 		m.busy = ""
-		m.discoverRep, m.discoverErr = &msg.rep, msg.err
+		m.cats = msg.cats
+		return m, nil
+
+	case listMsg:
+		m.busy = ""
+		m.list, m.listErr = msg.list, errString(msg.err)
+		return m, nil
+
+	case selectMsg:
+		m.busy = ""
+		if msg.err != nil {
+			m.secMsg = errStyle.Render("✗ " + msg.err.Error())
+			return m, nil
+		}
+		m.secSel, m.secLabCur = msg.page, 0
+		return m, nil
+
+	case actionMsg:
+		m.busy = ""
+		var lines []string
+		for _, s := range msg.steps {
+			lines = append(lines, fmtStep(s))
+		}
+		if msg.ok {
+			lines = append(lines, successStyle.Render("✓ "+msg.msg))
+			m.status = successStyle.Render("✓ " + msg.msg)
+		} else {
+			lines = append(lines, errStyle.Render("✗ "+msg.msg))
+		}
+		m.secMsg = strings.Join(lines, "\n")
+		m.logs.Printf("action: %s", msg.msg)
+		if !m.demo {
+			return m, coursesCmd(m.client)
+		}
 		return m, nil
 
 	case tea.KeyMsg:
@@ -587,6 +637,14 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		switch key {
 		case "q", "esc", "b":
 			m.screen = screenHome
+		case "p":
+			if m.screen == screenTimetable {
+				m.ttPreview = !m.ttPreview
+			}
+		case "x":
+			if m.screen == screenTimetable {
+				m.cart, m.ttPreview = nil, false
+			}
 		case "r":
 			if !m.demo {
 				m.busy = "loading courses…"
@@ -624,11 +682,15 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if len(m.courses) == 0 {
 				return m, nil
 			}
+			m.secBack = screenCourses
 			return m.openSections(m.courses[m.cur], true)
 		}
 		return m, nil
 
 	case screenSections:
+		if m.secTheory != "" {
+			return m.keyPicked(key)
+		}
 		opts := m.visibleOptions()
 		if m.secConfirm {
 			if key == "Y" && m.secCur < len(opts) && m.secMod != nil {
@@ -640,7 +702,10 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		switch key {
 		case "esc":
-			m.screen = screenCourses
+			m.screen = m.secBack
+			if m.screen == 0 {
+				m.screen = screenCourses
+			}
 			return m, nil
 		case "up":
 			if m.secCur > 0 {
@@ -656,6 +721,16 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.busy = "reloading sections…"
 			return m, sectionsCmd(m.client, m.secCourse, m.secHeld, m.demo)
 		case "enter":
+			if m.secPage != nil && m.secCur < len(opts) {
+				if th := m.secPage.FindClass(opts[m.secCur].ClassID); th != nil {
+					m.secTheory, m.secSel, m.secLabCur, m.secMsg, m.secAction = th.ClassID, nil, 0, "", ""
+					if m.secPage.needsLab() && !m.demo {
+						m.busy = "loading compatible labs…"
+						return m, selectCmd(m.client, *th)
+					}
+				}
+				return m, nil
+			}
 			if m.secMod != nil && m.secCur < len(opts) && !m.demo {
 				if bareClassID(opts[m.secCur].ClassID) == bareClassID(m.secMod.OldClassID) {
 					m.secMsg = dimStyle.Render("that's your current section")
@@ -777,20 +852,11 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.snipeIn[m.snipeFocus], cmd = m.snipeIn[m.snipeFocus].Update(k)
 		return m, cmd
 
-	case screenDiscover:
-		switch key {
-		case "esc", "b", "q":
-			if m.busy == "" {
-				m.screen = screenHome
-			}
-		case "enter":
-			if m.busy == "" && !m.demo {
-				m.discoverRep, m.discoverErr = nil, nil
-				m.busy = "crawling read-only views…"
-				return m, discoverCmd(m.client, m.discoverOut, m.logs)
-			}
-		}
-		return m, nil
+	case screenBrowseCats:
+		return m.keyBrowseCats(key)
+
+	case screenBrowseList:
+		return m.keyBrowseList(k)
 	}
 	return m, nil
 }
@@ -802,10 +868,10 @@ func (m model) selectMenu() (tea.Model, tea.Cmd) {
 	case 1:
 		m.screen = screenCourses
 	case 2:
+		return m.openBrowse()
+	case 3:
 		m.screen = screenSniper
 		m.setSnipeFocus(m.snipeFocus)
-	case 3:
-		m.screen = screenDiscover
 	case 4:
 		m.screen = screenLog
 	case 5:
@@ -840,13 +906,20 @@ func (m model) startReset(dry bool) (tea.Model, tea.Cmd) {
 	m.steps = nil
 	m.busy = "running"
 	m.opCh = make(chan OpStep, 32)
-	return m, runOpCmd(m.client, m.resetOp(dry), m.opCh)
+	course, regs, allow := m.resetCourse, m.courses, m.cfg.AllowDrop && !m.demo
+	if m.demo {
+		return m, runOpCmd(m.client, m.resetOp(true).Run, m.opCh)
+	}
+	return m, runOpCmd(m.client, func(c *Client, emit func(OpStep)) error {
+		return ResetCourse(c, course, regs, allow, dry, emit)
+	}, m.opCh)
 }
 
 func (m model) openSections(c Course, held bool) (tea.Model, tea.Cmd) {
 	m.screen = screenSections
 	m.secCourse, m.secHeld = c, held
 	m.secMod, m.secPage, m.secErr, m.secMsg, m.secConfirm, m.secCur = nil, nil, "", "", false, 0
+	m.secTheory, m.secSel, m.secAction = "", nil, ""
 	m.secFilter.SetValue("")
 	m.secFilter.Focus()
 	m.busy = "loading sections…"
@@ -955,26 +1028,76 @@ func (m model) View() string {
 		body = m.viewReset()
 	case screenSniper:
 		body = m.viewSniper()
-	case screenDiscover:
-		body = m.viewDiscover()
+	case screenBrowseCats:
+		body = m.viewBrowseCats()
+	case screenBrowseList:
+		body = m.viewBrowseList()
 	case screenLog:
 		body = m.viewLog()
 	case screenSections:
 		body = m.viewSections()
 	}
 	if m.busy != "" && m.screen != screenReset {
-		body += "\n\n" + m.spin.View() + " " + m.busy
+		body += "\n\n" + m.spin.View() + " " + accentStyle.Render(m.busy)
+	}
+	body += "\n\n" + m.statusBar()
+	if m.width > 20 {
+		return frameStyle.Width(m.width - 2).Render(body)
 	}
 	return body
 }
 
+func (m model) statusBar() string {
+	var parts []string
+	if u := strings.ToUpper(m.inputs[0].Value()); u != "" && m.screen != screenLogin {
+		parts = append(parts, successStyle.Render("● ")+u)
+	}
+	if m.demo {
+		parts = append(parts, warnStyle.Render("DEMO"))
+	}
+	if len(m.courses) > 0 {
+		parts = append(parts, fmt.Sprintf("▤ %d courses", len(m.courses)))
+	}
+	if len(m.cart) > 0 {
+		parts = append(parts, lipgloss.NewStyle().Foreground(cPink).Render(fmt.Sprintf("◆ cart %d", len(m.cart))))
+	}
+	if m.sniper != nil && m.sniper.Running() {
+		parts = append(parts, accentStyle.Render(fmt.Sprintf("⌖ hunting %d", len(m.sniper.Snipers))))
+	}
+	if m.cfg.AllowDrop {
+		parts = append(parts, warnStyle.Render("⚠ drops enabled"))
+	} else {
+		parts = append(parts, dimStyle.Render("drops off"))
+	}
+	return dimStyle.Render("─ ") + strings.Join(parts, dimStyle.Render("  │  "))
+}
+
 func header(title, help string) string {
-	return titleStyle.Render(title) + "  " + dimStyle.Render(help) + "\n\n"
+	s := brandStyle.Render("◆ HÄYHÄ") + titleStyle.Render(title) + "\n"
+	if help != "" {
+		s += keyHints(help) + "\n"
+	}
+	return s + "\n"
+}
+
+// keyHints renders "enter select  esc back" as key chips.
+func keyHints(help string) string {
+	var parts []string
+	for _, item := range strings.Split(help, "  ") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		k, rest, _ := strings.Cut(item, " ")
+		parts = append(parts, keyStyle.Render(k)+" "+dimStyle.Render(rest))
+	}
+	return strings.Join(parts, "  ")
 }
 
 func (m model) viewLogin() string {
 	var b strings.Builder
-	b.WriteString(header("VTOP Sniper", "vtopregcc.vit.ac.in/AddDrop"))
+	b.WriteString(header("Login", "enter next/login  tab field  ctrl+r new-captcha  ctrl+a auto-login  ctrl+s remember  esc quit"))
+	b.WriteString(dimStyle.Render("vtopregcc.vit.ac.in/AddDrop") + "\n\n")
 	if m.preview != "" {
 		b.WriteString(boxStyle.Render(m.preview) + "\n")
 		if m.solved.Text != "" {
@@ -1003,20 +1126,25 @@ func (m model) viewLogin() string {
 	if m.loginErr != "" {
 		b.WriteString("\n" + errStyle.Render("✗ "+m.loginErr) + "\n")
 	}
-	b.WriteString("\n" + dimStyle.Render("enter: next/login  tab: switch field  ctrl+r: new captcha  ctrl+a: auto-login  ctrl+s: remember  esc: quit"))
 	return b.String()
 }
 
 func (m model) viewHome() string {
 	var b strings.Builder
-	b.WriteString(header("VTOP Sniper", strings.ToUpper(m.inputs[0].Value())))
+	b.WriteString(header("Menu", "↑↓ move  enter open  q quit"))
+	var menu strings.Builder
 	for i, it := range menuItems {
+		label := it
+		if i == 0 && len(m.cart) > 0 {
+			label += lipgloss.NewStyle().Foreground(cPink).Render(fmt.Sprintf("  ◆ cart %d", len(m.cart)))
+		}
 		if i == m.menu {
-			b.WriteString(selStyle.Render(" › "+it+" ") + "\n")
+			menu.WriteString(selStyle.Render(" ▸ "+it+" ") + strings.TrimPrefix(label, it) + "\n")
 		} else {
-			b.WriteString("   " + it + "\n")
+			menu.WriteString("   " + label + "\n")
 		}
 	}
+	b.WriteString(boxStyle.Render(strings.TrimRight(menu.String(), "\n")) + "\n")
 	if m.sniper != nil && m.sniper.Running() {
 		b.WriteString("\n" + accentStyle.Render("● sniper running"))
 	}
@@ -1028,14 +1156,16 @@ func (m model) viewHome() string {
 	if m.status != "" {
 		b.WriteString("\n" + m.status)
 	}
-	b.WriteString("\n\n" + dimStyle.Render("↑↓/jk move  enter select  q quit"))
 	return b.String()
 }
 
 func (m model) viewTimetable() string {
 	var b strings.Builder
-	b.WriteString(header("Timetable", "r refresh  b back"))
-	b.WriteString(renderTimetable(m.courses, m.width))
+	b.WriteString(header("Timetable", "p cart-preview  x clear-cart  r refresh  b back"))
+	if len(m.cart) > 0 && !m.ttPreview {
+		b.WriteString(lipgloss.NewStyle().Foreground(cPink).Render(fmt.Sprintf("◆ %d in cart — press p to preview", len(m.cart))) + "\n\n")
+	}
+	b.WriteString(renderTimetable(m.courses, m.cartIf(), m.width-4))
 	if len(m.courses) == 0 {
 		b.WriteString("\n" + warnStyle.Render("no courses loaded"))
 		if m.coursesErr != "" {
@@ -1045,13 +1175,41 @@ func (m model) viewTimetable() string {
 	return b.String()
 }
 
+func (m model) cartIf() []cartItem {
+	if m.ttPreview {
+		return m.cart
+	}
+	return nil
+}
+
 // renderTimetable draws the VIT grid: each day has a THEORY and a LAB row,
-// 12 periods with lunch between 6 and 7, registered slots highlighted.
-func renderTimetable(courses []Course, width int) string {
+// 12 periods with lunch between 6 and 7. With a cart, courses a cart item
+// would replace are hidden, cart slots are pink, and overlaps are red.
+func renderTimetable(courses []Course, cart []cartItem, width int) string {
+	gone := map[string]bool{}
+	for _, it := range cart {
+		for _, r := range it.Replaces {
+			gone[r] = true
+		}
+		gone[it.Course.CourseCode] = true // a cart pick replaces your own section of it
+	}
 	slotOwner := map[string]Course{}
 	for _, c := range courses {
+		if len(cart) > 0 && gone[c.CourseCode] {
+			continue
+		}
 		for _, p := range c.SlotParts() {
 			slotOwner[p] = c
+		}
+	}
+	cartOwner := map[string]Course{}
+	cartClash := map[string]bool{}
+	for _, it := range cart {
+		for _, p := range splitSlot(it.Course.Slot) {
+			if _, dup := cartOwner[p]; dup {
+				cartClash[p] = true
+			}
+			cartOwner[p] = it.Course
 		}
 	}
 	cw := 9
@@ -1071,13 +1229,19 @@ func renderTimetable(courses []Course, width int) string {
 		}
 		return string(r) + strings.Repeat(" ", w-len(r))
 	}
+	short := func(code string) string {
+		if len(code) > cw-2 && cw > 3 {
+			return code[len(code)-(cw-2):] // "332L" beats "BCS"
+		}
+		return code
+	}
 	var b strings.Builder
 	b.WriteString(strings.Repeat(" ", 10))
 	for i, t := range theoryTimes {
 		if i == 6 {
 			b.WriteString(lunchStyle.Render(pad("", cw)))
 		}
-		b.WriteString(dimStyle.Render(pad(t.Start, cw)))
+		b.WriteString(headerStyle.Render(pad(t.Start, cw)))
 	}
 	b.WriteString("\n")
 	days := []string{"MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"}
@@ -1091,41 +1255,59 @@ func renderTimetable(courses []Course, width int) string {
 			if row == 0 {
 				label = day + " "
 			}
-			b.WriteString(headerStyle.Render(label) + dimStyle.Render(pad(kind, 6)))
+			b.WriteString(accentStyle.Render(label) + dimStyle.Render(pad(kind, 6)))
 			for pi, pk := range periodKeys {
 				if pi == 6 {
-					b.WriteString(lunchStyle.Render(pad("│", cw)))
+					b.WriteString(lunchStyle.Render(pad("┊", cw)))
 				}
 				slot := sm[pk][d]
-				if c, ok := slotOwner[slot]; ok && slot != "-" {
+				c, mine := slotOwner[slot]
+				k, inCart := cartOwner[slot]
+				switch {
+				case slot == "-":
+					b.WriteString(dimStyle.Render(pad("·", cw)))
+				case (mine && inCart) || cartClash[slot]:
+					b.WriteString(occClash.Render(pad("✗"+short(k.CourseCode), cw-1)) + " ")
+				case inCart:
+					b.WriteString(occCart.Render(pad(short(k.CourseCode), cw-1)) + " ")
+				case mine:
 					st := occTheory
 					if row == 1 {
 						st = occLab
 					}
-					label := c.CourseCode
-					if len(label) > cw-2 && cw > 3 {
-						label = label[len(label)-(cw-2):] // "332L" beats "BCS"
-					}
-					b.WriteString(st.Render(pad(label, cw-1)) + " ")
-				} else {
+					b.WriteString(st.Render(pad(short(c.CourseCode), cw-1)) + " ")
+				default:
 					b.WriteString(dimStyle.Render(pad(slot, cw)))
 				}
 			}
 			b.WriteString("\n")
 		}
 	}
-	if len(courses) > 0 {
-		b.WriteString("\n")
-		for _, c := range courses {
-			b.WriteString(fmt.Sprintf("  %-9s %-14s %-10s %s\n", c.CourseCode, c.Slot, c.Venue, dimStyle.Render(c.Faculty)))
+	b.WriteString("\n" + occTheory.Render(" theory ") + " " + occLab.Render(" lab "))
+	if len(cart) > 0 {
+		b.WriteString(" " + occCart.Render(" cart ") + " " + occClash.Render(" ✗ clash "))
+	}
+	b.WriteString("\n\n")
+	for _, c := range courses {
+		mark := successStyle.Render("●")
+		if len(cart) > 0 && gone[c.CourseCode] {
+			mark = errStyle.Render("−")
 		}
+		b.WriteString(fmt.Sprintf(" %s %-9s %-14s %-10s %s\n", mark, c.CourseCode, c.Slot, c.Venue, dimStyle.Render(c.Faculty)))
+	}
+	for _, it := range cart {
+		note := ""
+		if len(it.Replaces) > 0 {
+			note = warnStyle.Render("  replaces " + strings.Join(it.Replaces, ","))
+		}
+		b.WriteString(fmt.Sprintf(" %s %-9s %-14s %-10s %s%s\n", lipgloss.NewStyle().Foreground(cPink).Render("◆"), it.Course.CourseCode, it.Course.Slot, it.Course.Venue, dimStyle.Render(it.Course.Faculty), note))
 	}
 	return b.String()
 }
 
 func (m model) viewCourses() string {
 	var b strings.Builder
-	b.WriteString(header("My Courses", "↑↓ select  s/enter sections & modify  a attendance reset  r refresh  b back"))
+	b.WriteString(header("My Courses", "↑↓ select  enter sections/modify  a attendance-reset  r refresh  b back"))
 	if m.coursesErr != "" {
 		b.WriteString(errStyle.Render(m.coursesErr) + "\n\n")
 	}
@@ -1164,12 +1346,19 @@ func orDash(s string) string {
 func (m model) viewSections() string {
 	var b strings.Builder
 	c := m.secCourse
-	mode := "course page (not held)"
+	mode := "read-only view of the course page — nothing changes until you confirm an action"
 	if m.secHeld {
 		mode = "in-place Modify — you keep your seat until the switch succeeds"
 	}
-	b.WriteString(header("Sections · "+c.CourseCode, mode))
-	b.WriteString(fmt.Sprintf("current: %s %s %s\n", accentStyle.Render(orDash(c.Slot)), c.Venue, dimStyle.Render(c.Faculty)))
+	b.WriteString(header("Sections · "+c.CourseCode+" "+trunc(c.CourseTitle, 30), ""))
+	b.WriteString(dimStyle.Render(mode) + "\n")
+	if m.secHeld {
+		b.WriteString(fmt.Sprintf("current: %s %s %s\n", accentStyle.Render(orDash(c.Slot)), c.Venue, dimStyle.Render(c.Faculty)))
+	}
+	if m.secTheory != "" {
+		b.WriteString("\n" + m.viewPicked())
+		return b.String()
+	}
 	b.WriteString(headerStyle.Render("filter ") + m.secFilter.View() + dimStyle.Render("  (slot like F2, or faculty/venue text)") + "\n\n")
 	if m.secErr != "" {
 		b.WriteString(warnStyle.Render(m.secErr) + "\n")
@@ -1198,12 +1387,12 @@ func (m model) viewSections() string {
 		tag := ""
 		switch {
 		case bareClassID(o.ClassID) == cur:
-			tag = " ← you"
+			tag = " ◀ you"
 		case strings.Join(splitSlot(o.Slot), "+") == strings.Join(splitSlot(c.Slot), "+"):
-			tag = " same slot"
+			tag = " ≡ same slot"
 		}
 		if h := clashingHeld(o.Slot, c.CourseCode, m.courses); h != "" && tag == "" {
-			tag = " clashes " + h
+			tag = " ⚠ clashes " + h
 		}
 		fac := o.Faculty
 		if len(fac) > 24 {
@@ -1232,12 +1421,14 @@ func (m model) viewSections() string {
 		b.WriteString(errStyle.Render(fmt.Sprintf("Switch %s to %s %s (%s)? Press Y to confirm, any other key cancels.", c.CourseCode, o.Slot, o.Venue, o.Faculty)))
 		return b.String()
 	}
-	help := "type to filter  ctrl+w watch & auto-grab  ctrl+r reload  esc back"
-	if m.secMod != nil {
-		help = "enter switch now  " + help
+	help := "type filter  ctrl+w watch  ctrl+r reload  esc back"
+	switch {
+	case m.secMod != nil:
+		help = "enter switch-now  " + help
+	case m.secPage != nil:
+		help = "enter choose (labs · add · swap · cart)  " + help
 	}
-	help = "↑↓ select  " + help
-	b.WriteString(dimStyle.Render(help))
+	b.WriteString(keyHints("↑↓ select  " + help))
 	return b.String()
 }
 
@@ -1253,24 +1444,37 @@ func clashingHeld(slot, except string, held []Course) string {
 func (m model) viewReset() string {
 	var b strings.Builder
 	c := m.resetCourse
-	b.WriteString(header("Attendance Reset", c.CourseCode+" "+c.Slot))
+	b.WriteString(header("Attendance Reset · "+c.CourseCode+" "+c.Slot, ""))
 	switch m.resetStage {
 	case 1, 2:
-		b.WriteString("Drops " + accentStyle.Render(c.CourseCode) + " and re-registers the SAME class immediately.\n\n")
-		b.WriteString(headerStyle.Render("Plan:") + "\n")
 		cid := "?"
 		if len(c.ClassIDs) > 0 {
 			cid = bareClassID(c.ClassIDs[0])
 		}
-		b.WriteString(fmt.Sprintf("  1. drop      courseId=%s\n  2. reload    course page (it appears once dropped)\n  3. register  class %s (%s %s) with the page's own Register request\n  4. verify    View/Modify shows the same class\n\n", orDash(c.CourseID), cid, c.Slot, c.Venue))
-		if err := m.resetOp(false).Preflight(); err != nil {
+		if m.resetByModify() {
+			b.WriteString(boxStyle.Render(accentStyle.Render("⇄ Modify method")+" — never dropped\n"+
+				"1. switch to a free section (same slot first, never a clashing one)\n"+
+				"2. switch straight back to your class "+cid+"\n"+
+				"3. verify on View/Modify\n"+
+				dimStyle.Render("if no section is free: "+map[bool]string{true: "soft skills are skipped", false: "falls back to drop + re-add"}[c.CourseType == "SS"])) + "\n\n")
+		} else {
+			lab := ""
+			if p := coreqPartner(c.CourseCode, m.courses); p != nil {
+				lab = " + its lab " + p.CourseCode
+			}
+			b.WriteString(boxStyle.Render(warnStyle.Render("↻ Drop + re-add")+lab+"\n"+
+				"1. delete (the theory takes its lab with it)\n"+
+				"2. re-register class "+cid+" (+ the same lab) — prebuilt request where possible\n"+
+				"3. verify on View/Modify") + "\n\n")
+		}
+		if err := m.resetOp(false).Preflight(); err != nil && !m.resetByModify() {
 			b.WriteString(errStyle.Render("BLOCKED: "+err.Error()) + "\n\n")
 			b.WriteString(dimStyle.Render("d dry-run  b back"))
 		} else if m.resetStage == 1 {
 			b.WriteString(warnStyle.Render("A snapshot is saved before anything is sent.") + "\n\n")
 			b.WriteString(accentStyle.Render("enter") + " continue   " + accentStyle.Render("d") + " dry-run   " + dimStyle.Render("b back"))
 		} else {
-			b.WriteString(errStyle.Render(fmt.Sprintf("Really drop and re-add %s now? Press Y (shift+y) to confirm, any other key cancels.", c.CourseCode)))
+			b.WriteString(errStyle.Render(fmt.Sprintf("Reset %s now? Press Y (shift+y) to confirm, any other key cancels.", c.CourseCode)))
 		}
 	case 3, 4:
 		for _, s := range m.steps {
@@ -1318,11 +1522,12 @@ func fmtStep(s OpStep) string {
 func (m model) viewSniper() string {
 	var b strings.Builder
 	running := m.sniper != nil && m.sniper.Running()
-	state := dimStyle.Render("idle")
+	state := dimStyle.Render("○ idle")
 	if running {
-		state = m.spin.View() + accentStyle.Render(" hunting")
+		state = m.spin.View() + accentStyle.Render(fmt.Sprintf(" hunting %d target(s)", len(m.sniper.Snipers)))
 	}
-	b.WriteString(titleStyle.Render("Sniper") + "  " + state + "\n\n")
+	b.WriteString(header("Sniper", ""))
+	b.WriteString(state + "\n\n")
 	labels := []string{"Course", "Faculty", "Slot", "Lab slot", "Swap out"}
 	for i, in := range m.snipeIn {
 		p := "  "
@@ -1340,9 +1545,9 @@ func (m model) viewSniper() string {
 	b.WriteString("\n" + dimStyle.Render("Course you hold → switches in place (never drops). Course you don't hold → watches read-only and registers on a seat. Swap out → drops that course only once the target seat + lab are confirmed (needs allow_drop; otherwise it just alerts).") + "\n")
 	b.WriteString(dimStyle.Render(fmt.Sprintf("poll %dms   ", m.cfg.PollMs)))
 	if running {
-		b.WriteString(warnStyle.Render("ctrl+x/esc stop"))
+		b.WriteString(keyHints("ctrl+x stop  esc stop"))
 	} else {
-		b.WriteString(accentStyle.Render("ctrl+s start") + dimStyle.Render("   ctrl+a add to queue   ctrl+d clear queue   tab next field   esc back"))
+		b.WriteString(keyHints("ctrl+s start  ctrl+a add-to-queue  ctrl+d clear-queue  tab next-field  esc back"))
 	}
 	b.WriteString("\n\n")
 	n := m.height - 16
@@ -1370,37 +1575,6 @@ func formatEvent(ev SniperEvent) string {
 		return t + " " + errStyle.Render(ev.Msg)
 	}
 	return t + " " + ev.Msg
-}
-
-func (m model) viewDiscover() string {
-	var b strings.Builder
-	b.WriteString(header("Discover", "read-only crawl of the portal's views"))
-	b.WriteString("Saves the pages you can see after login and lists every endpoint the portal's own\n")
-	b.WriteString("scripts reference. Only view/get pages are requested — nothing that registers,\n")
-	b.WriteString("drops or edits is ever called.\n\n")
-	abs, _ := filepath.Abs(m.discoverOut)
-	b.WriteString("Output: " + accentStyle.Render(abs) + "\n")
-	b.WriteString(warnStyle.Render("The dump contains your registration pages — review before sharing.") + "\n\n")
-	if m.discoverRep != nil {
-		r := m.discoverRep
-		b.WriteString(successStyle.Render(fmt.Sprintf("fetched %d views, skipped %d unsafe endpoints", len(r.fetched), len(r.skipped))) + "\n")
-		if len(r.skipped) > 0 {
-			b.WriteString(dimStyle.Render("not called: "+strings.Join(r.skipped, ", ")) + "\n")
-		}
-		for _, e := range r.errors {
-			b.WriteString(warnStyle.Render(e) + "\n")
-		}
-		b.WriteString("see endpoints.txt in the output folder\n")
-	}
-	if m.discoverErr != nil {
-		b.WriteString(errStyle.Render(m.discoverErr.Error()) + "\n")
-	}
-	if m.demo {
-		b.WriteString(dimStyle.Render("(disabled in demo mode)"))
-	} else if m.busy == "" {
-		b.WriteString(accentStyle.Render("enter") + " run   " + dimStyle.Render("b back"))
-	}
-	return b.String()
 }
 
 func (m model) viewLog() string {
@@ -1457,4 +1631,9 @@ func demoModify(c Course) *ModifyPage {
 		m.Options = append(m.Options, ModOption{Value: id + "," + c.CourseID + ",SS,", ClassID: id, Slot: r.slot, Venue: r.venue, Faculty: r.fac, Seats: r.seats})
 	}
 	return m
+}
+
+// resetByModify: soft skills and theory-only courses reset via Modify first.
+func (m model) resetByModify() bool {
+	return coreqPartner(m.resetCourse.CourseCode, m.courses) == nil
 }
