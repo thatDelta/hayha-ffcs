@@ -100,6 +100,10 @@ Requests on one session go out one at a time. The poll floor is 250 ms. A keep-a
 
 ## Attendance reset (off by default)
 
+In **My Courses**: `space` selects courses (a theory selects its lab too), `t` selects everything with a class today, `A` selects all, and `a` resets the selection (or the highlighted course). Courses run one after another, so only one seat is ever open. A live timer shows total time and how long each seat was open.
+
+**Drops on/off**: press `D` on the main menu (or the reset screen). The setting is saved. With drops off, only Modify resets and plain adds run; theory+lab resets and swaps are skipped or alert-only.
+
 There are two methods. The tool picks per course:
 - **Modify (never dropped):** soft skills (which can't be dropped) and theory-only courses with a free section. It switches to another section (same slot first, never one that clashes) and straight back to your class via the portal's Update. You hold the course throughout; the worst case is ending up in the temporary section.
 - **Drop + re-add:** theory+lab pairs (the portal refuses Modify for them) and theory-only courses with no free section.

@@ -120,6 +120,10 @@ type model struct {
 
 	// reset
 	resetCourse Course
+	resetList   []Course // theory-led targets for the batch
+	sel         map[string]bool
+	resetStart  time.Time
+	resetEnd    time.Time
 	resetStage  int // 1 review, 2 confirm, 3 running, 4 done
 	resetDry    bool
 	steps       []OpStep
@@ -239,7 +243,7 @@ func (m model) Init() tea.Cmd {
 }
 
 func tick() tea.Cmd {
-	return tea.Tick(500*time.Millisecond, func(t time.Time) tea.Msg { return tickMsg(t) })
+	return tea.Tick(100*time.Millisecond, func(t time.Time) tea.Msg { return tickMsg(t) })
 }
 
 // ---------- commands ----------
@@ -455,6 +459,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case opDoneMsg:
 		m.busy = ""
+		m.resetEnd = time.Now()
 		m.opErr = msg.err
 		m.resetStage = 4
 		if !m.demo {
@@ -616,6 +621,8 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case screenHome:
 		switch key {
+		case "D":
+			return m.toggleDrops()
 		case "q", "esc":
 			if m.sniper != nil {
 				m.sniper.Stop()
@@ -671,11 +678,40 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.busy = "loading courses…"
 				return m, coursesCmd(m.client)
 			}
+		case " ":
+			if len(m.courses) > 0 {
+				m.toggleSel(m.courses[m.cur].CourseCode, !m.sel[m.courses[m.cur].CourseCode])
+				if m.cur < len(m.courses)-1 {
+					m.cur++
+				}
+			}
+		case "t":
+			m.sel = map[string]bool{}
+			for _, c := range coursesOnDay(m.courses, today()) {
+				m.toggleSel(c.CourseCode, true)
+			}
+			m.status = accentStyle.Render(fmt.Sprintf("selected %d course(s) with a class today", len(m.sel)))
+		case "A":
+			if len(m.sel) == len(m.courses) {
+				m.sel = map[string]bool{}
+			} else {
+				for _, c := range m.courses {
+					m.toggleSel(c.CourseCode, true)
+				}
+			}
 		case "a":
 			if len(m.courses) == 0 {
 				return m, nil
 			}
-			m.resetCourse = m.courses[m.cur]
+			pick := m.sel
+			if len(pick) == 0 {
+				pick = map[string]bool{m.courses[m.cur].CourseCode: true}
+			}
+			m.resetList = resetTargets(m.courses, pick)
+			if len(m.resetList) == 0 {
+				return m, nil
+			}
+			m.resetCourse = m.resetList[0]
 			m.resetStage, m.steps, m.opErr, m.resetDry = 1, nil, nil, false
 			m.screen = screenReset
 			return m, nil
@@ -768,9 +804,11 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			case "d":
 				return m.startReset(true)
 			case "enter", "y":
-				if m.resetOp(false).Preflight() == nil {
+				if m.resetRunnable() > 0 {
 					m.resetStage = 2
 				}
+			case "D":
+				return m.toggleDrops()
 			}
 		case 2: // final confirm: must type uppercase Y
 			switch key {
@@ -882,13 +920,14 @@ func (m model) startReset(dry bool) (tea.Model, tea.Cmd) {
 	m.resetDry = dry
 	m.steps = nil
 	m.busy = "running"
-	m.opCh = make(chan OpStep, 32)
-	course, regs, allow := m.resetCourse, m.courses, m.cfg.AllowDrop && !m.demo
+	m.opCh = make(chan OpStep, 256)
+	m.resetStart, m.resetEnd = time.Now(), time.Time{}
+	list, allow := m.resetList, m.cfg.AllowDrop && !m.demo
 	if m.demo {
 		return m, runOpCmd(m.client, m.resetOp(true).Run, m.opCh)
 	}
 	return m, runOpCmd(m.client, func(c *Client, emit func(OpStep)) error {
-		return ResetCourse(c, course, regs, allow, dry, emit)
+		return ResetBatch(c, list, allow, dry, emit)
 	}, m.opCh)
 }
 
@@ -1107,7 +1146,7 @@ func (m model) viewLogin() string {
 
 func (m model) viewHome() string {
 	var b strings.Builder
-	b.WriteString(header("Menu", "↑↓ move  enter open  q quit"))
+	b.WriteString(header("Menu", "↑↓ move  enter open  D drops-on/off  q quit"))
 	var menu strings.Builder
 	for i, it := range menuItems {
 		label := it
@@ -1124,6 +1163,7 @@ func (m model) viewHome() string {
 		}
 	}
 	b.WriteString(boxStyle.Render(strings.TrimRight(menu.String(), "\n")) + "\n")
+	b.WriteString(dropsLine(m.cfg.AllowDrop) + "\n")
 	if m.sniper != nil && m.sniper.Running() {
 		b.WriteString("\n" + accentStyle.Render("● sniper running"))
 	}
@@ -1286,7 +1326,7 @@ func renderTimetable(courses []Course, cart []cartItem, width int) string {
 
 func (m model) viewCourses() string {
 	var b strings.Builder
-	b.WriteString(header("My Courses", "↑↓ select  enter sections/modify  a attendance-reset  r refresh  b back"))
+	b.WriteString(header("My Courses", "space select  t today's-classes  A all  a reset-selected  enter sections  r refresh  b back"))
 	if m.coursesErr != "" {
 		b.WriteString(errStyle.Render(m.coursesErr) + "\n\n")
 	}
@@ -1294,17 +1334,24 @@ func (m model) viewCourses() string {
 		b.WriteString(dimStyle.Render("no courses loaded (r to refresh)"))
 		return b.String()
 	}
-	b.WriteString(headerStyle.Render(fmt.Sprintf("  %-9s %-28s %-5s %-14s %-9s %s", "CODE", "TITLE", "TYPE", "SLOT", "VENUE", "FACULTY")) + "\n")
+	b.WriteString(headerStyle.Render(fmt.Sprintf("      %-9s %-28s %-5s %-14s %-9s %s", "CODE", "TITLE", "TYPE", "SLOT", "VENUE", "FACULTY")) + "\n")
 	for i, c := range m.courses {
 		title := c.CourseTitle
 		if len(title) > 27 {
 			title = title[:26] + "…"
 		}
-		line := fmt.Sprintf("  %-9s %-28s %-5s %-14s %-9s %s", c.CourseCode, title, c.CourseType, c.Slot, c.Venue, c.Faculty)
+		box := dimStyle.Render("[ ]")
+		if m.sel[c.CourseCode] {
+			box = successStyle.Render("[x]")
+		}
+		line := fmt.Sprintf("%-9s %-28s %-5s %-14s %-9s %s", c.CourseCode, title, c.CourseType, c.Slot, c.Venue, c.Faculty)
 		if i == m.cur {
 			line = selStyle.Render(line)
 		}
-		b.WriteString(line + "\n")
+		b.WriteString("  " + box + " " + line + "\n")
+	}
+	if len(m.sel) > 0 {
+		b.WriteString("\n" + successStyle.Render(fmt.Sprintf("%d selected", len(m.sel))) + dimStyle.Render(" — a resets them one after another (theory+lab pairs together)"))
 	}
 	c := m.courses[m.cur]
 	note := ""
@@ -1422,46 +1469,61 @@ func clashingHeld(slot, except string, held []Course) string {
 
 func (m model) viewReset() string {
 	var b strings.Builder
-	c := m.resetCourse
-	b.WriteString(header("Attendance Reset · "+c.CourseCode+" "+c.Slot, ""))
+	b.WriteString(header(fmt.Sprintf("Attendance Reset · %d course(s)", len(m.resetList)), ""))
 	switch m.resetStage {
 	case 1, 2:
-		cid := "?"
-		if len(c.ClassIDs) > 0 {
-			cid = bareClassID(c.ClassIDs[0])
+		var list strings.Builder
+		for _, c := range m.resetList {
+			method := m.methodFor(c)
+			list.WriteString(fmt.Sprintf("%-9s %-14s %s\n", c.CourseCode, c.Slot, method))
 		}
-		if m.resetByModify() {
-			b.WriteString(boxStyle.Render(accentStyle.Render("⇄ Modify method")+" — never dropped\n"+
-				"1. switch to a free section (same slot first, never a clashing one)\n"+
-				"2. switch straight back to your class "+cid+"\n"+
-				"3. verify on View/Modify\n"+
-				dimStyle.Render("if no section is free: "+map[bool]string{true: "soft skills are skipped", false: "falls back to drop + re-add"}[c.CourseType == "SS"])) + "\n\n")
-		} else {
-			lab := ""
-			if p := coreqPartner(c.CourseCode, m.courses); p != nil {
-				lab = " + its lab " + p.CourseCode
-			}
-			b.WriteString(boxStyle.Render(warnStyle.Render("↻ Drop + re-add")+lab+"\n"+
-				"1. delete (the theory takes its lab with it)\n"+
-				"2. re-register class "+cid+" (+ the same lab) — prebuilt request where possible\n"+
-				"3. verify on View/Modify") + "\n\n")
-		}
-		if err := m.resetOp(false).Preflight(); err != nil && !m.resetByModify() {
-			b.WriteString(errStyle.Render("BLOCKED: "+err.Error()) + "\n\n")
-			b.WriteString(dimStyle.Render("d dry-run  b back"))
-		} else if m.resetStage == 1 {
-			b.WriteString(warnStyle.Render("A snapshot is saved before anything is sent.") + "\n\n")
-			b.WriteString(accentStyle.Render("enter") + " continue   " + accentStyle.Render("d") + " dry-run   " + dimStyle.Render("b back"))
-		} else {
-			b.WriteString(errStyle.Render(fmt.Sprintf("Reset %s now? Press Y (shift+y) to confirm, any other key cancels.", c.CourseCode)))
+		b.WriteString(boxStyle.Render(strings.TrimRight(list.String(), "\n")) + "\n")
+		b.WriteString(dimStyle.Render("One course at a time, so only one seat is ever open. ⇄ Modify switches to a free section and straight back (never dropped). ↻ Drop deletes and re-registers the same class (a theory takes its lab with it). A snapshot is saved before each course; it stops at the first course that doesn't come back cleanly.") + "\n\n")
+		b.WriteString(dropsLine(m.cfg.AllowDrop) + "\n\n")
+		switch {
+		case m.resetRunnable() == 0:
+			b.WriteString(warnStyle.Render("nothing can run with drops off") + "\n" + keyHints("D drops-on/off  d dry-run  b back"))
+		case m.resetStage == 1:
+			b.WriteString(keyHints("enter continue  d dry-run  D drops-on/off  b back"))
+		default:
+			b.WriteString(errStyle.Render(fmt.Sprintf("Reset %d course(s) now? Press Y (shift+y) to confirm, any other key cancels.", m.resetRunnable())))
 		}
 	case 3, 4:
-		for _, s := range m.steps {
-			b.WriteString(fmtStep(s) + "\n")
+		end := m.resetEnd
+		if end.IsZero() {
+			end = time.Now()
 		}
+		timer := fmt.Sprintf("⏱ %s", end.Sub(m.resetStart).Round(10*time.Millisecond))
 		if m.resetStage == 3 {
-			b.WriteString("\n" + m.spin.View() + " working — keys are locked until this finishes")
+			b.WriteString(m.spin.View() + " " + accentStyle.Render(timer) + dimStyle.Render("  working — keys are locked until this finishes") + "\n\n")
 		} else {
+			b.WriteString(accentStyle.Render(timer) + "\n\n")
+		}
+		n := m.height - 12
+		if n < 10 {
+			n = 10
+		}
+		steps := m.steps
+		if len(steps) > n {
+			steps = steps[len(steps)-n:]
+		}
+		for _, s := range steps {
+			switch s.Step {
+			case "course":
+				if s.Status == "ok" {
+					b.WriteString(headerStyle.Render("▸ "+s.Detail) + "\n")
+					continue
+				}
+			case "seat free":
+				b.WriteString("  " + lipgloss.NewStyle().Foreground(cPink).Render(fmt.Sprintf("⏱ seat open %s", s.Took.Round(time.Millisecond))) + "\n")
+				continue
+			case "total":
+				b.WriteString("\n" + fmtStep(s) + "\n")
+				continue
+			}
+			b.WriteString("  " + fmtStep(s) + "\n")
+		}
+		if m.resetStage == 4 {
 			b.WriteString("\n")
 			switch {
 			case m.opErr != nil:
@@ -1469,9 +1531,9 @@ func (m model) viewReset() string {
 			case m.resetDry:
 				b.WriteString(successStyle.Render("dry run complete — nothing was sent"))
 			default:
-				b.WriteString(successStyle.Render("done"))
+				b.WriteString(successStyle.Render("✓ done"))
 			}
-			b.WriteString("\n" + dimStyle.Render("enter/b back"))
+			b.WriteString("\n" + keyHints("enter back"))
 		}
 	}
 	return b.String()
@@ -1486,6 +1548,8 @@ func fmtStep(s OpStep) string {
 		icon = errStyle.Render("✗")
 	case "CRITICAL":
 		icon = errStyle.Render("‼")
+	case "skip":
+		icon = dimStyle.Render("–")
 	}
 	took := ""
 	if s.Took > 0 {
@@ -1614,7 +1678,72 @@ func demoModify(c Course) *ModifyPage {
 	return m
 }
 
-// resetByModify: soft skills and theory-only courses reset via Modify first.
-func (m model) resetByModify() bool {
-	return coreqPartner(m.resetCourse.CourseCode, m.courses) == nil
+// methodFor describes how a course would be reset.
+func (m model) methodFor(c Course) string {
+	if coreqPartner(c.CourseCode, m.courses) == nil {
+		if c.CourseType == "SS" {
+			return accentStyle.Render("⇄ Modify") + dimStyle.Render(" (skipped if no free section)")
+		}
+		fb := dimStyle.Render(" (drop + re-add if no free section)")
+		if !m.cfg.AllowDrop {
+			fb = dimStyle.Render(" (skipped if no free section: drops off)")
+		}
+		return accentStyle.Render("⇄ Modify") + fb
+	}
+	p := coreqPartner(c.CourseCode, m.courses)
+	if !m.cfg.AllowDrop {
+		return dimStyle.Render("↻ drop + re-add with " + p.CourseCode + " — skipped: drops off")
+	}
+	return warnStyle.Render("↻ drop + re-add") + " with " + p.CourseCode
+}
+
+// resetRunnable counts courses that can run with the current drops setting.
+func (m model) resetRunnable() int {
+	n := 0
+	for _, c := range m.resetList {
+		if m.cfg.AllowDrop || coreqPartner(c.CourseCode, m.courses) == nil {
+			n++
+		}
+	}
+	return n
+}
+
+// toggleSel selects/deselects a course together with its theory/lab partner.
+func (m *model) toggleSel(code string, on bool) {
+	if m.sel == nil {
+		m.sel = map[string]bool{}
+	}
+	codes := []string{code}
+	if p := coreqPartner(code, m.courses); p != nil {
+		codes = append(codes, p.CourseCode)
+	}
+	for _, c := range codes {
+		if on {
+			m.sel[c] = true
+		} else {
+			delete(m.sel, c)
+		}
+	}
+}
+
+// toggleDrops flips allow_drop and saves it.
+func (m model) toggleDrops() (tea.Model, tea.Cmd) {
+	m.cfg.AllowDrop = !m.cfg.AllowDrop
+	if !m.demo {
+		if cfg, err := loadConfig(); err == nil {
+			cfg.AllowDrop = m.cfg.AllowDrop
+			if err := saveConfig(cfg); err != nil {
+				m.logs.Printf("save drops setting: %v", err)
+			}
+		}
+	}
+	m.status = dropsLine(m.cfg.AllowDrop)
+	return m, nil
+}
+
+func dropsLine(on bool) string {
+	if on {
+		return warnStyle.Render("[x] drops ON") + dimStyle.Render(" — resets of theory+lab pairs and swaps may drop a course for ~a second (D to turn off)")
+	}
+	return dimStyle.Render("[ ] drops off — only Modify resets and plain adds run; theory+lab resets and swaps are skipped/alert-only (D to turn on)")
 }

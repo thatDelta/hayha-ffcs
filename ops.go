@@ -109,7 +109,7 @@ func (op DropOp) Preflight() error {
 		return fmt.Errorf("%s: lab class not found on View/Modify — can't identify it", lab.CourseCode)
 	}
 	if !op.AllowDrop && !op.DryRun {
-		return errors.New(`dropping is off: set "allow_drop": true in ~/.vtop-sniper.json to enable resets`)
+		return errDropsOff
 	}
 	return nil
 }
@@ -401,3 +401,96 @@ func ResetCourse(c *Client, held Course, registered []Course, allowDrop, dry boo
 	}
 	return DropOp{Held: held, Registered: registered, AllowDrop: allowDrop, DryRun: dry}.Run(c, emit)
 }
+
+var errDropsOff = errors.New("drops are off (press D on the main menu to turn them on)")
+
+// ResetBatch resets courses one after another — only one seat is ever
+// exposed at a time — re-reading View/Modify before each. Theory+lab pairs
+// go through their theory. It emits "course" headers, every step, a
+// "seat free" step (Took = time your seat was open) and a final "total".
+// It skips courses that need a drop while drops are off, and stops at the
+// first course that doesn't come back cleanly.
+func ResetBatch(c *Client, targets []Course, allowDrop, dry bool, emit func(OpStep)) error {
+	start := time.Now()
+	var failed error
+	done, skipped := 0, 0
+	for i, t := range targets {
+		fresh, _, err := c.RegisteredCourses()
+		if err != nil {
+			failed = fmt.Errorf("couldn't re-read View/Modify: %v", err)
+			break
+		}
+		var held *Course
+		for j := range fresh {
+			if fresh[j].CourseCode == t.CourseCode {
+				held = &fresh[j]
+			}
+		}
+		emit(OpStep{Step: "course", Status: "ok", Detail: fmt.Sprintf("[%d/%d] %s %s", i+1, len(targets), t.CourseCode, t.Slot)})
+		if held == nil {
+			failed = fmt.Errorf("%s is no longer registered", t.CourseCode)
+			emit(OpStep{Step: "course", Status: "CRITICAL", Detail: failed.Error() + " — check View/Modify"})
+			break
+		}
+		var dropAt, backAt time.Duration
+		t0 := time.Now()
+		ok := true
+		err = ResetCourse(c, *held, fresh, allowDrop, dry, func(s OpStep) {
+			switch {
+			case (s.Step == "drop" || s.Step == "switch away") && s.Status == "ok":
+				dropAt = time.Since(t0)
+			case (s.Step == "re-add" || s.Step == "switch back") && s.Status == "ok":
+				backAt = time.Since(t0)
+			case s.Status == "CRITICAL" || (s.Status == "failed" && s.Step != "preflight"):
+				ok = false
+			}
+			emit(s)
+		})
+		if dropAt > 0 && backAt > 0 {
+			emit(OpStep{Step: "seat free", Status: "ok", Detail: "your seat was open this long", Took: backAt - dropAt})
+		}
+		if errors.Is(err, errDropsOff) {
+			skipped++
+			emit(OpStep{Step: "skip", Status: "skip", Detail: t.CourseCode + " needs a drop and drops are off — skipped"})
+			continue
+		}
+		if err != nil || !ok {
+			failed = fmt.Errorf("%s: %v", t.CourseCode, err)
+			break
+		}
+		done++
+	}
+	sum := fmt.Sprintf("%d done", done)
+	if skipped > 0 {
+		sum += fmt.Sprintf(", %d skipped", skipped)
+	}
+	if failed != nil {
+		emit(OpStep{Step: "total", Status: "CRITICAL", Detail: sum + " — STOPPED: " + failed.Error() + " (snapshots in " + snapshotDir() + ")", Took: time.Since(start)})
+		return failed
+	}
+	emit(OpStep{Step: "total", Status: "ok", Detail: sum, Took: time.Since(start)})
+	return nil
+}
+
+// coursesOnDay: held courses with a class on weekday d (0 = Monday).
+func coursesOnDay(held []Course, d int) []Course {
+	var out []Course
+	for _, c := range held {
+		for _, p := range splitSlot(c.Slot) {
+			cells, _ := slotCells(p)
+			found := false
+			for _, cell := range cells {
+				if cell[0] == d {
+					found = true
+				}
+			}
+			if found {
+				out = append(out, c)
+				break
+			}
+		}
+	}
+	return out
+}
+
+func today() int { return (int(time.Now().Weekday()) + 6) % 7 }

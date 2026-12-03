@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -31,6 +32,19 @@ func TestUISmoke(t *testing.T) {
 	m.screen, m.secTheory = screenSections, "GEN/CH1"
 	m.secSel = &CoursePage{Labs: []Section{{ClassID: "GEN/CH2", Slot: "L19+L20", Venue: "AB1-313", Faculty: "SK AYESHA", Seats: 1}}}
 	out += m.View()
+	m.secTheory, m.secSel = "", nil
+	m.sel = map[string]bool{}
+	for _, c := range coursesOnDay(m.courses, 1) {
+		m.toggleSel(c.CourseCode, true)
+	}
+	m.screen = screenCourses
+	out += "\n\n" + m.View()
+	m.resetList = resetTargets(m.courses, m.sel)
+	m.screen, m.resetStage = screenReset, 1
+	out += "\n\n" + m.View()
+	m.resetStage, m.resetStart, m.resetEnd = 4, time.Now().Add(-1500*time.Millisecond), time.Now()
+	m.steps = []OpStep{{Step: "course", Status: "ok", Detail: "[1/2] BCSE307L B2+TB2"}, {Step: "drop", Status: "ok", Detail: "Selected course successfully deleted.", Took: 300 * time.Millisecond}, {Step: "re-add", Status: "ok", Detail: "registered (prebuilt)", Took: 250 * time.Millisecond}, {Step: "seat free", Status: "ok", Took: 250 * time.Millisecond}, {Step: "total", Status: "ok", Detail: "2 done", Took: 1500 * time.Millisecond}}
+	out += "\n\n" + m.View()
 	if p := os.Getenv("HAYHA_DUMP"); p != "" {
 		_ = os.WriteFile(p, []byte(out), 0600)
 	}
