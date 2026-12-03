@@ -3,6 +3,8 @@ package main
 import (
 	"errors"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -48,6 +50,46 @@ func (c *Client) PrimeCategory(category string) error {
 		"subCourseOption": {""}, "flag": {"0"}, "null": {"null"},
 	})
 	return err
+}
+
+// categoryScanOrder is the order FindCourseID searches the category lists.
+var categoryScanOrder = []string{"SPE", "DC", "OE", "DLES", "FCHSSM", "FCBSM", "FCBES", "PI", "NGCR", "COMP", "BC", "RR", "CBCSMIN"}
+
+var reCourseIDAttr = regexp.MustCompile(`data-parameter1="(CH_[A-Z0-9]+_\d+)"`)
+
+// FindCourseID looks a course code up in the category lists (read-only).
+// Course ids aren't predictable: BCSE418L is CH_BCSE418L_00110, not _00100.
+// The category the course was found in stays selected, which is what the
+// course page expects next.
+func (c *Client) FindCourseID(code string) (id, category string, err error) {
+	code = strings.ToUpper(strings.TrimSpace(code))
+	prefix := "CH_" + code + "_"
+	for _, cat := range categoryScanOrder {
+		seen := map[string]bool{}
+		for page := 1; page <= 20; page++ {
+			body, err := c.Post(c.ep.RegOption, url.Values{
+				"registrationOption": {cat}, "pageSize": {"10"}, "page": {strconv.Itoa(page)},
+				"subCourseOption": {""}, "flag": {"0"}, "null": {"null"},
+			})
+			if err != nil {
+				return "", "", err
+			}
+			fresh := 0
+			for _, m := range reCourseIDAttr.FindAllStringSubmatch(body, -1) {
+				if strings.HasPrefix(m[1], prefix) {
+					return m[1], cat, nil
+				}
+				if !seen[m[1]] {
+					seen[m[1]] = true
+					fresh++
+				}
+			}
+			if fresh == 0 { // empty page or the portal repeating the last one
+				break
+			}
+		}
+	}
+	return "", "", errors.New(code + " not found in any category list (not offered to you?)")
 }
 
 // DeleteConfirmPage is what the Delete button opens (no drop happens yet).

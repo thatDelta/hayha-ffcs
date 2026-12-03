@@ -203,7 +203,17 @@ func (s *Sniper) loopModify(h Course) {
 func (s *Sniper) loopAdd() {
 	poll := time.Duration(s.cfg.PollMs) * time.Millisecond
 	backoff := poll
-	courseID := firstNonEmpty(s.t.CourseID, defaultCourseID(s.t.CourseCode))
+	courseID := s.t.CourseID
+	if courseID == "" {
+		id, cat, err := s.c.FindCourseID(s.t.CourseCode)
+		if err != nil {
+			courseID = defaultCourseID(s.t.CourseCode)
+			s.emit("warn", "couldn't look up %s's course id (%v); guessing %s", s.t.CourseCode, err, courseID)
+		} else {
+			courseID = id
+			s.emit("info", "%s is %s (category %s)", s.t.CourseCode, id, cat)
+		}
+	}
 	s.emit("info", "hunting %s (%s) every %s", s.t.CourseCode, courseID, poll)
 	for polls := 1; ; polls++ {
 		select {

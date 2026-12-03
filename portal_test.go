@@ -550,7 +550,17 @@ func init() {
 		switch path {
 		case "/processRegistrationOption":
 			fp.primed = r.Form.Get("registrationOption")
-			fmt.Fprint(w, `<table><tr><td>list</td></tr></table>`)
+			// live list: Proceed buttons carry the course id; DC lists the
+			// catalog, other categories are empty, pages past 1 repeat page 1
+			var b strings.Builder
+			b.WriteString(`<table>`)
+			if fp.primed == "DC" {
+				for code := range fakeCatalog {
+					fmt.Fprintf(&b, `<tr><td>%s</td><td><button data-parameter1="CH_%s_00100" onclick="callCourseRegistration(this)">Proceed</button></td></tr>`, code, code)
+				}
+			}
+			b.WriteString(`</table>`)
+			fmt.Fprint(w, b.String())
 			return true
 		case "/processDeleteCourseRegistration":
 			cid := r.Form.Get("courseId")
@@ -609,5 +619,17 @@ func TestResetCachedFormFastPath(t *testing.T) {
 	steps = run()
 	if fp.pageCalls == before {
 		t.Fatalf("no fallback reload after cached form failed: %+v", steps)
+	}
+}
+
+func TestFindCourseID(t *testing.T) {
+	_, c, _ := setup(t)
+	login(t, c)
+	id, cat, err := c.FindCourseID("bcse303l")
+	if err != nil || id != "CH_BCSE303L_00100" || cat != "DC" {
+		t.Fatalf("got %q %q %v", id, cat, err)
+	}
+	if _, _, err := c.FindCourseID("ZZZZ999L"); err == nil {
+		t.Fatal("unknown course must fail")
 	}
 }
