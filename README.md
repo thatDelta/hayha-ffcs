@@ -51,7 +51,12 @@ The portal refuses Modify for theory/lab co-requisite pairs ("delete and enroll 
 
 ## Sniper
 
-It picks the mode automatically and never drops anything:
+Watching is read-only: a course you don't hold can be polled while you keep everything you have. The first poll lists every section with slot, faculty and seats.
+
+- **Swap out** (e.g. `BCSE419L`): when the target section clashes with a course you hold, it confirms the target still has a seat *and* a compatible lab, then drops that course, registers the target, and restores the old course if the target fails. Needs `allow_drop`; without it the sniper only alerts.
+- Theory+lab courses register like the browser: select the theory (`viewCorrespondingCourse`, which lists the compatible labs), then theory+lab in one request.
+
+Without a swap course it never drops anything:
 - **course you hold** → polls the Modify screen and switches in place (slot filter defaults to your current slot)
 - **course you don't hold** → polls its sections and registers with the browser-identical request. Clashing sections are skipped.
 
@@ -69,7 +74,7 @@ The delete flow was verified live (2026-12-03, one course dropped and re-added t
 
 **Form cache (fast path).** Every course page the tool loads is saved to `~/.vtop-sniper/forms/`. With a cached form, a reset sends the register request straight after the drop (drop → register), skipping the course-page reload. The cache only supplies the page's hidden fields; the class registered is always your own class from View/Modify. If the portal rejects the cached request, the reset falls back to reloading the page. The page is hidden while you hold a course, so the first reset of a course uses the slow path, and later ones are fast.
 
-It's still **off by default** (`"allow_drop": false`): you turn it on. Dropping a theory course also drops its lab, so co-requisite pairs are refused for now.
+It's still **off by default** (`"allow_drop": false`): you turn it on. Dropping a theory course also drops its lab, so for a theory+lab pair the reset re-registers both (theory selected first, then the same lab class).
 
 ## Captcha
 

@@ -81,16 +81,34 @@ type DropOp struct {
 	DryRun     bool
 }
 
-func (op DropOp) Preflight() error {
+// target maps the held course to what the portal actually drops and
+// re-registers. Deleting a theory course also deletes its co-requisite lab
+// (confirmed by the user), and both come back in one register request with
+// the theory selected, so a lab is handled through its theory partner.
+func (op DropOp) target() (th Course, lab *Course) {
 	h := op.Held
-	if h.CourseID == "" || len(h.ClassIDs) == 0 {
-		return fmt.Errorf("%s: courseId/classId not found on View/Modify — can't identify your class", h.CourseCode)
+	p := coreqPartner(h.CourseCode, op.Registered)
+	if p == nil {
+		return h, nil
 	}
-	if p := coreqPartner(h.CourseCode, op.Registered); p != nil {
-		return fmt.Errorf("%s is a co-requisite pair with %s; the portal links them (\"delete and enroll again\"), so a single drop could take both — not supported until that flow is confirmed", h.CourseCode, p.CourseCode)
+	if strings.HasSuffix(h.CourseCode, "P") {
+		l := h
+		return *p, &l
+	}
+	l := *p
+	return h, &l
+}
+
+func (op DropOp) Preflight() error {
+	th, lab := op.target()
+	if th.CourseID == "" || len(th.ClassIDs) == 0 {
+		return fmt.Errorf("%s: courseId/classId not found on View/Modify — can't identify your class", th.CourseCode)
+	}
+	if lab != nil && len(lab.ClassIDs) == 0 {
+		return fmt.Errorf("%s: lab class not found on View/Modify — can't identify it", lab.CourseCode)
 	}
 	if !op.AllowDrop && !op.DryRun {
-		return errors.New(`dropping is disabled until the AddDrop delete flow is confirmed (set "allow_drop": true in the config once it is)`)
+		return errors.New(`dropping is off: set "allow_drop": true in ~/.vtop-sniper.json to enable resets`)
 	}
 	return nil
 }
@@ -100,15 +118,20 @@ func (op DropOp) Run(c *Client, emit func(OpStep)) error {
 		emit(OpStep{Step: "preflight", Status: "failed", Detail: err.Error()})
 		return err
 	}
-	h := op.Held
-	classID := bareClassID(h.ClassIDs[0])
-	plan := fmt.Sprintf("drop %s → reload course page → register class %s (%s, %s)", h.CourseID, classID, h.Slot, h.Faculty)
+	th, lab := op.target()
+	classID := bareClassID(th.ClassIDs[0])
+	labClass := ""
+	plan := fmt.Sprintf("drop %s → re-register class %s (%s, %s)", th.CourseCode, classID, th.Slot, th.Faculty)
+	if lab != nil {
+		labClass = bareClassID(lab.ClassIDs[0])
+		plan += fmt.Sprintf(" + lab %s class %s (%s)", lab.CourseCode, labClass, lab.Slot)
+	}
 	if op.DryRun {
 		emit(OpStep{Step: "preflight", Status: "ok", Detail: plan})
 		emit(OpStep{Step: "dry-run", Status: "ok", Detail: "nothing was sent"})
 		return nil
 	}
-	snap, err := writeSnapshot(snapshot{Time: time.Now(), Action: "attendance-reset", Course: h, Registered: op.Registered})
+	snap, err := writeSnapshot(snapshot{Time: time.Now(), Action: "attendance-reset", Course: th, Registered: op.Registered})
 	if err != nil {
 		emit(OpStep{Step: "snapshot", Status: "failed", Detail: err.Error()})
 		return err
@@ -116,28 +139,59 @@ func (op DropOp) Run(c *Client, emit func(OpStep)) error {
 	emit(OpStep{Step: "snapshot", Status: "ok", Detail: snap})
 	emit(OpStep{Step: "preflight", Status: "ok", Detail: plan})
 
-	// Non-destructive preparation, in the order verified live (2026-12-03):
-	// category (so the course page reloads in the right context after the
-	// drop) → View/Modify → Delete page → confirm. The confirm MUST directly
-	// follow the Delete page: any other request in between makes the portal
-	// answer "Not a valid course to delete."
+	dropped, err := dropCourse(c, th, emit)
+	if err != nil {
+		return err
+	}
+
+	t1 := time.Now()
+	if dropped {
+		if cp, saved, ok := c.loadForm(th.CourseID); ok {
+			res, _, err := c.registerSection(cp, cachedSection(cp, classID), labClass, "", nil)
+			if err == nil && res.OK && !res.Already {
+				emit(OpStep{Step: "re-add", Status: "ok", Detail: res.Msg + " (cached form from " + saved.Format("Jan 2 15:04") + ")", Took: time.Since(t1)})
+				return verifyHeld(c, th, classID, lab, labClass, emit)
+			}
+			emit(OpStep{Step: "re-add", Status: "warn", Detail: "cached form not accepted (" + errMsg(res, err) + "), reloading the course page", Took: time.Since(t1)})
+		}
+	}
+	switch st, msg := reAdd(c, th, classID, labClass, t1.Add(8*time.Second)); st {
+	case readdOK:
+		emit(OpStep{Step: "re-add", Status: "ok", Detail: msg, Took: time.Since(t1)})
+	case readdStillHeld:
+		emit(OpStep{Step: "re-add", Status: "ok", Detail: "course is still registered — the drop did not take effect; nothing changed", Took: time.Since(t1)})
+	default:
+		emit(OpStep{Step: "re-add", Status: "CRITICAL",
+			Detail: fmt.Sprintf("could not re-register: %s. Register %s class %s in the portal NOW (snapshot: %s)", msg, th.CourseCode, classID, snap),
+			Took:   time.Since(t1)})
+		return errors.New("re-add failed")
+	}
+	return verifyHeld(c, th, classID, lab, labClass, emit)
+}
+
+// dropCourse runs the verified delete sequence: category → View/Modify →
+// Delete page → confirm. The confirm MUST directly follow the Delete page:
+// any other request in between makes the portal answer "Not a valid course
+// to delete." Returns whether the portal confirmed the drop; an error means
+// nothing was sent past the point of no return.
+func dropCourse(c *Client, th Course, emit func(OpStep)) (bool, error) {
 	tp := time.Now()
-	if h.CourseCat != "" {
-		if err := c.PrimeCategory(h.CourseCat); err != nil {
+	if th.CourseCat != "" {
+		if err := c.PrimeCategory(th.CourseCat); err != nil {
 			emit(OpStep{Step: "category", Status: "failed", Detail: err.Error() + " — nothing was changed"})
-			return err
+			return false, err
 		}
 	}
 	if _, _, err := c.RegisteredCourses(); err != nil {
 		emit(OpStep{Step: "open delete", Status: "failed", Detail: "View/Modify: " + err.Error() + " — nothing was changed"})
-		return err
+		return false, err
 	}
-	conf, err := c.DropInit(h.CourseID)
+	conf, err := c.DropInit(th.CourseID)
 	if err != nil {
 		emit(OpStep{Step: "open delete", Status: "failed", Detail: err.Error() + " — nothing was changed", Took: time.Since(tp)})
-		return err
+		return false, err
 	}
-	emit(OpStep{Step: "open delete", Status: "ok", Detail: "confirmation form loaded (category " + firstNonEmpty(categoryCode(h.CourseCat), "?") + ")", Took: time.Since(tp)})
+	emit(OpStep{Step: "open delete", Status: "ok", Detail: "confirmation form loaded (category " + firstNonEmpty(categoryCode(th.CourseCat), "?") + ")", Took: time.Since(tp)})
 
 	// --- point of no return ---
 	t0 := time.Now()
@@ -150,40 +204,27 @@ func (op DropOp) Run(c *Client, emit func(OpStep)) error {
 	default:
 		emit(OpStep{Step: "drop", Status: "warn", Detail: "unclear response (" + msg + "), checking state", Took: time.Since(t0)})
 	}
+	return dropped, nil
+}
 
-	t1 := time.Now()
-	deadline := t1.Add(8 * time.Second)
-	hiddenCount := 0
-	var last string
+type readdState int
 
-	// Fast path: register straight away with the cached course page (one
-	// round trip instead of two). Only when the portal confirmed the drop.
-	// Anything other than success falls through to the reload loop.
-	if dropped {
-		if cp, saved, ok := c.loadForm(h.CourseID); ok {
-			sec := cachedSection(cp, classID)
-			var lab *Section
-			if cp.needsLab() && len(h.ClassIDs) > 1 {
-				l := cachedLab(cp, h.ClassIDs[1])
-				lab = &l
-			}
-			res, err := c.RegisterForm(cp.RegisterURL, cp.RegisterForm(sec, lab))
-			if err == nil && res.OK {
-				emit(OpStep{Step: "re-add", Status: "ok", Detail: res.Msg + " (cached form from " + saved.Format("Jan 2 15:04") + ")", Took: time.Since(t1)})
-				return op.verify(c, emit)
-			}
-			emit(OpStep{Step: "re-add", Status: "warn", Detail: "cached form not accepted (" + errMsg(res, err) + "), reloading the course page", Took: time.Since(t1)})
-		}
-	}
+const (
+	readdOK readdState = iota
+	readdStillHeld
+	readdFailed
+)
 
+// reAdd reloads th's course page until it reappears and registers classID
+// (with labClass for theory+lab courses), retrying every 30 ms until deadline.
+func reAdd(c *Client, th Course, classID, labClass string, deadline time.Time) (readdState, string) {
+	hidden := 0
+	last := "timed out"
 	for attempt := 1; time.Now().Before(deadline); attempt++ {
-		p, err := c.CoursePage(h.CourseID)
+		p, err := c.CoursePage(th.CourseID)
 		if errors.Is(err, ErrSectionsHidden) {
-			// Still registered: the drop didn't happen (or hasn't landed yet).
-			hiddenCount++
-			if hiddenCount >= 3 {
-				emit(OpStep{Step: "re-add", Status: "ok", Detail: "course is still registered — the drop did not take effect; nothing changed", Took: time.Since(t1)})
-				return op.verify(c, emit)
+			if hidden++; hidden >= 3 {
+				return readdStillHeld, ""
 			}
 			time.Sleep(60 * time.Millisecond)
 			continue
@@ -195,50 +236,54 @@ func (op DropOp) Run(c *Client, emit func(OpStep)) error {
 		}
 		sec := p.FindClass(classID)
 		if sec == nil {
-			last = "your class " + classID + " is not listed on the course page"
+			last = "class " + classID + " is not listed on the course page"
 			time.Sleep(30 * time.Millisecond)
 			continue
 		}
-		var lab *Section
-		if p.needsLab() && len(h.ClassIDs) > 1 {
-			for i := range p.Labs {
-				if bareClassID(p.Labs[i].ClassID) == bareClassID(h.ClassIDs[1]) {
-					lab = &p.Labs[i]
-				}
-			}
-		}
-		res, err := c.RegisterForm(p.RegisterURL, p.RegisterForm(*sec, lab))
+		res, _, err := c.registerSection(p, *sec, labClass, "", nil)
 		if err == nil && res.OK {
-			emit(OpStep{Step: "re-add", Status: "ok", Detail: fmt.Sprintf("%s (attempt %d)", res.Msg, attempt), Took: time.Since(t1)})
-			return op.verify(c, emit)
+			return readdOK, fmt.Sprintf("%s (attempt %d)", res.Msg, attempt)
 		}
 		last = errMsg(res, err)
 		time.Sleep(30 * time.Millisecond)
 	}
-	emit(OpStep{Step: "re-add", Status: "CRITICAL",
-		Detail: fmt.Sprintf("could not re-register: %s. Register %s class %s in the portal NOW (snapshot: %s)", last, h.CourseCode, classID, snap),
-		Took:   time.Since(t1)})
-	return errors.New("re-add failed")
+	return readdFailed, last
 }
 
-func (op DropOp) verify(c *Client, emit func(OpStep)) error {
+func verifyHeld(c *Client, th Course, classID string, lab *Course, labClass string, emit func(OpStep)) error {
 	t := time.Now()
 	courses, _, err := c.RegisteredCourses()
 	if err != nil {
 		emit(OpStep{Step: "verify", Status: "warn", Detail: "couldn't re-read View/Modify: " + err.Error() + " — check the portal", Took: time.Since(t)})
 		return nil
 	}
-	for _, cr := range courses {
-		if cr.CourseCode == op.Held.CourseCode {
-			same := len(cr.ClassIDs) > 0 && bareClassID(cr.ClassIDs[0]) == bareClassID(op.Held.ClassIDs[0])
-			if !same {
-				emit(OpStep{Step: "verify", Status: "warn", Detail: "registered, but in a different class: " + strings.Join(cr.ClassIDs, ","), Took: time.Since(t)})
-				return nil
+	check := func(code, class string) (found, same bool, got string) {
+		for _, cr := range courses {
+			if cr.CourseCode == code {
+				if len(cr.ClassIDs) > 0 {
+					got = bareClassID(cr.ClassIDs[0])
+				}
+				return true, got == class, got
 			}
-			emit(OpStep{Step: "verify", Status: "ok", Detail: cr.CourseCode + " registered in the same class (" + cr.Slot + ")", Took: time.Since(t)})
+		}
+		return false, false, ""
+	}
+	type want struct{ code, class string }
+	ws := []want{{th.CourseCode, classID}}
+	if lab != nil {
+		ws = append(ws, want{lab.CourseCode, labClass})
+	}
+	for _, w := range ws {
+		found, same, got := check(w.code, w.class)
+		if !found {
+			emit(OpStep{Step: "verify", Status: "CRITICAL", Detail: w.code + " NOT in your registered list — register it in the portal immediately", Took: time.Since(t)})
+			return errors.New("verification failed")
+		}
+		if !same {
+			emit(OpStep{Step: "verify", Status: "warn", Detail: w.code + " registered, but in a different class: " + got, Took: time.Since(t)})
 			return nil
 		}
 	}
-	emit(OpStep{Step: "verify", Status: "CRITICAL", Detail: op.Held.CourseCode + " NOT in your registered list — register it in the portal immediately", Took: time.Since(t)})
-	return errors.New("verification failed")
+	emit(OpStep{Step: "verify", Status: "ok", Detail: th.CourseCode + " registered in the same class (" + th.Slot + ")" + map[bool]string{true: " with its lab", false: ""}[lab != nil], Took: time.Since(t)})
+	return nil
 }

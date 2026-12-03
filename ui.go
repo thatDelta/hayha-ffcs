@@ -169,6 +169,7 @@ func initialModel(cfg Config, client *Client, logs *logBuf, demo bool) model {
 		newInput("faculty name contains (optional)", 30, 40),
 		newInput("slot, e.g. A2 (optional)", 20, 20),
 		newInput("lab slot, e.g. L31 (optional)", 20, 20),
+		newInput("held course to give up if it clashes, e.g. BCSE419L (optional)", 30, 15),
 	}
 	if len(cfg.Targets) > 0 {
 		t := cfg.Targets[0]
@@ -176,6 +177,7 @@ func initialModel(cfg Config, client *Client, logs *logBuf, demo bool) model {
 		si[1].SetValue(t.FacultyPref)
 		si[2].SetValue(t.SlotPref)
 		si[3].SetValue(t.LabSlotPref)
+		si[4].SetValue(t.SwapOut)
 	}
 	sf := newInput("slot filter, e.g. F2 (blank = all)", 24, 20)
 
@@ -652,6 +654,7 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.snipeIn[1].SetValue("")
 				m.snipeIn[2].SetValue(o.Slot)
 				m.snipeIn[3].SetValue("")
+				m.snipeIn[4].SetValue("")
 				m.screen = screenSniper
 				return m.startSniperWith(SnipeTarget{CourseCode: m.secCourse.CourseCode, CourseID: m.secCourse.CourseID, SlotPref: o.Slot, ClassID: o.ClassID})
 			}
@@ -839,6 +842,7 @@ func (m model) startSniper() (tea.Model, tea.Cmd) {
 		FacultyPref: strings.TrimSpace(m.snipeIn[1].Value()),
 		SlotPref:    strings.ToUpper(strings.TrimSpace(m.snipeIn[2].Value())),
 		LabSlotPref: strings.ToUpper(strings.TrimSpace(m.snipeIn[3].Value())),
+		SwapOut:     strings.ToUpper(strings.TrimSpace(m.snipeIn[4].Value())),
 	}
 	for _, ct := range m.cfg.Targets {
 		if strings.EqualFold(ct.CourseCode, t.CourseCode) {
@@ -1245,7 +1249,7 @@ func (m model) viewSniper() string {
 		state = m.spin.View() + accentStyle.Render(" hunting")
 	}
 	b.WriteString(titleStyle.Render("Sniper") + "  " + state + "\n\n")
-	labels := []string{"Course", "Faculty", "Slot", "Lab slot"}
+	labels := []string{"Course", "Faculty", "Slot", "Lab slot", "Swap out"}
 	for i, in := range m.snipeIn {
 		p := "  "
 		if i == m.snipeFocus && !running {
@@ -1253,7 +1257,7 @@ func (m model) viewSniper() string {
 		}
 		b.WriteString(fmt.Sprintf("%s%-9s %s\n", p, headerStyle.Render(labels[i]), in.View()))
 	}
-	b.WriteString("\n" + dimStyle.Render("Course you hold → switches in place via Modify (never drops). Course you don't hold → registers. Blank slot = your current slot.") + "\n")
+	b.WriteString("\n" + dimStyle.Render("Course you hold → switches in place (never drops). Course you don't hold → watches read-only and registers on a seat. Swap out → drops that course only once the target seat + lab are confirmed (needs allow_drop; otherwise it just alerts).") + "\n")
 	b.WriteString(dimStyle.Render(fmt.Sprintf("poll %dms   ", m.cfg.PollMs)))
 	if running {
 		b.WriteString(warnStyle.Render("ctrl+x/esc stop"))

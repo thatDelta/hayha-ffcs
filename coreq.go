@@ -1,0 +1,92 @@
+package main
+
+import (
+	"errors"
+	"net/url"
+	"strings"
+)
+
+// Theory + lab courses (verified live 2026-12-03, BCSE417L Machine Vision):
+// clicking a theory radio calls viewCorrespondingCourse(courseId, erpId,
+// genericCourseType, classId, page), taken from the radio's data-parameter1..5.
+// The portal answers with the same page, that theory CHECKED, and only the
+// labs that go with it. Its hidden fields differ from the first page
+// (searchType/searchVal are empty; the first clashSlots2 is the compatible
+// lab's), and registerCourse() reads them from this page. So a theory+lab
+// register is: course page → SelectTheory → register(theory, lab) in ONE
+// request (ClassID = theory,lab,).
+
+// SelectTheory performs the theory radio's click. Read-only.
+func (c *Client) SelectTheory(theory Section) (*CoursePage, error) {
+	a := theory.Attrs
+	if a["data-parameter1"] == "" || a["data-parameter4"] == "" {
+		return nil, errors.New("theory section has no selection data")
+	}
+	body, err := c.Post(c.ep.LabSections, url.Values{
+		"courseId":          {a["data-parameter1"]},
+		"erpId":             {a["data-parameter2"]},
+		"genericCourseType": {a["data-parameter3"]},
+		"classId":           {a["data-parameter4"]},
+		"page":              {a["data-parameter5"]},
+		"null":              {"null"},
+	})
+	if err != nil {
+		return nil, err
+	}
+	p := parseCoursePage(body)
+	if len(p.Theory) == 0 {
+		return p, errors.New(firstNonEmpty(p.Info, "theory selection page not recognised"))
+	}
+	return p, nil
+}
+
+// pickLab chooses a lab from a SelectTheory page: wantClass if given (exact
+// re-add), otherwise the first with a seat that matches slotPref and passes ok.
+func pickLab(p *CoursePage, wantClass, slotPref string, ok func(Section) bool) *Section {
+	for i := range p.Labs {
+		l := &p.Labs[i]
+		if wantClass != "" {
+			if bareClassID(l.ClassID) == bareClassID(wantClass) {
+				return l
+			}
+			continue
+		}
+		if l.SeatsKnown && l.Seats <= 0 {
+			continue
+		}
+		if slotPref != "" && !strings.Contains(strings.ToUpper(l.Slot), strings.ToUpper(slotPref)) {
+			continue
+		}
+		if ok != nil && !ok(*l) {
+			continue
+		}
+		return l
+	}
+	return nil
+}
+
+// registerSection registers theory from page p the way the browser does: for
+// theory+lab courses it selects the theory first and registers with a lab
+// from the compatible list (labClass for an exact re-add, else pickLab).
+// Returns the lab used (nil for theory-only).
+func (c *Client) registerSection(p *CoursePage, theory Section, labClass, labPref string, labOK func(Section) bool) (RegisterResult, *Section, error) {
+	if !p.needsLab() {
+		res, err := c.RegisterForm(p.RegisterURL, p.RegisterForm(theory, nil))
+		return res, nil, err
+	}
+	sel, err := c.SelectTheory(theory)
+	if err != nil {
+		return RegisterResult{}, nil, err
+	}
+	th := sel.FindClass(theory.ClassID)
+	if th == nil {
+		th = &theory
+	}
+	lab := pickLab(sel, labClass, labPref, labOK)
+	if lab == nil {
+		return RegisterResult{Msg: "no compatible lab with a free seat"}, nil, nil
+	}
+	url := firstNonEmpty(sel.RegisterURL, p.RegisterURL)
+	res, err := c.RegisterForm(url, sel.RegisterForm(*th, lab))
+	return res, lab, err
+}

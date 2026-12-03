@@ -215,6 +215,7 @@ func (s *Sniper) loopAdd() {
 		}
 	}
 	s.emit("info", "hunting %s (%s) every %s", s.t.CourseCode, courseID, poll)
+	alerted := map[string]bool{}
 	for polls := 1; ; polls++ {
 		select {
 		case <-s.stop:
@@ -244,6 +245,7 @@ func (s *Sniper) loopAdd() {
 			continue
 		}
 		backoff = poll
+		out, gone := s.swapOut()
 		cands := FilterSections(p.Theory, s.t.SlotPref)
 		var hit *Section
 		for i := range cands {
@@ -251,7 +253,8 @@ func (s *Sniper) loopAdd() {
 			if s.t.ClassID != "" && bareClassID(sec.ClassID) != bareClassID(s.t.ClassID) {
 				continue
 			}
-			if !s.facultyOK(sec.Faculty, sec.Venue) || sec.Seats <= 0 || s.clashWithHeld(sec.Slot, "") != nil {
+			// clashes with the swap-out course are fine: it leaves in the swap
+			if !s.facultyOK(sec.Faculty, sec.Venue) || sec.Seats <= 0 || s.clashKept(sec.Slot, gone) != nil {
 				continue
 			}
 			if hit == nil || sec.Seats > hit.Seats {
@@ -260,6 +263,12 @@ func (s *Sniper) loopAdd() {
 		}
 		if polls == 1 {
 			s.emit("info", "%d sections, %d in your slot filter", len(p.Theory), len(cands))
+			for _, sec := range SortSections(p.Theory, s.t.SlotPref) {
+				s.emit("info", "  %-10s %-9s %-28s %3d seats", sec.Slot, sec.Venue, sec.Faculty, sec.Seats)
+			}
+			if out != nil {
+				s.emit("info", "swap mode: %s is dropped only once a seat (and a compatible lab) is confirmed", out.CourseCode)
+			}
 		}
 		if hit == nil {
 			if polls%20 == 1 {
@@ -271,26 +280,52 @@ func (s *Sniper) loopAdd() {
 			}
 			continue
 		}
-		var lab *Section
-		if p.needsLab() {
-			for i := range p.Labs {
-				l := p.Labs[i]
-				if l.Seats <= 0 || (s.t.LabSlotPref != "" && !strings.Contains(l.Slot, strings.ToUpper(s.t.LabSlotPref))) || s.clashWithHeld(l.Slot, "") != nil {
-					continue
-				}
-				lab = &p.Labs[i]
-				break
+		labOK := func(l Section) bool { return s.clashKept(l.Slot, gone) == nil }
+		needSwap := out != nil && s.clashKept(hit.Slot, nil) != nil
+		if !needSwap && out != nil && p.needsLab() {
+			// theory fits beside the swap-out course; does a lab fit too?
+			if sel, err := s.c.SelectTheory(*hit); err == nil && pickLab(sel, "", s.t.LabSlotPref, func(l Section) bool { return s.clashKept(l.Slot, nil) == nil }) == nil {
+				needSwap = true
 			}
-			if lab == nil {
-				s.emit("warn", "seat in %s but no free, non-clashing lab", hit.Slot)
+		}
+		if needSwap {
+			if !s.cfg.AllowDrop {
+				if !alerted[hit.ClassID] {
+					alerted[hit.ClassID] = true
+					s.emit("ok", "SEAT: %s %s %s — %d free. Swapping out %s needs allow_drop; watching only", hit.Slot, hit.Venue, hit.Faculty, hit.Seats, out.CourseCode)
+				}
 				s.wait(poll)
 				continue
 			}
+			s.emit("ok", "SEAT: %s %s %s — %d free; swapping out %s", hit.Slot, hit.Venue, hit.Faculty, hit.Seats, out.CourseCode)
+			op := SwapOp{Out: *out, Registered: s.held, Target: p, Theory: *hit, LabPref: s.t.LabSlotPref, LabOK: labOK, AllowDrop: s.cfg.AllowDrop}
+			err := op.Run(s.c, func(st OpStep) {
+				lvl := map[string]string{"ok": "ok", "warn": "warn"}[st.Status]
+				if lvl == "" {
+					lvl = "err"
+				}
+				s.emit(lvl, "%s: %s (%s)", st.Step, st.Detail, st.Took.Round(time.Millisecond))
+			})
+			switch {
+			case err == nil:
+				s.finish(true, "SWAPPED %s → %s %s (%s)", out.CourseCode, s.t.CourseCode, hit.Slot, hit.Faculty)
+				return
+			case errors.Is(err, ErrNoSeat):
+				s.wait(poll) // seat vanished before anything was dropped; keep watching
+				continue
+			default:
+				s.finish(false, "swap stopped: %v — check the log above", err)
+				return
+			}
 		}
 		s.emit("ok", "SEAT: %s %s %s — %d free; registering", hit.Slot, hit.Venue, hit.Faculty, hit.Seats)
-		res, err := s.c.RegisterForm(p.RegisterURL, p.RegisterForm(*hit, lab))
-		if err == nil && res.OK {
-			s.finish(true, "REGISTERED %s %s (%s) in %s", s.t.CourseCode, hit.Slot, hit.Faculty, res.Took.Round(time.Millisecond))
+		res, lab, err := s.c.registerSection(p, *hit, "", s.t.LabSlotPref, func(l Section) bool { return s.clashKept(l.Slot, nil) == nil })
+		if err == nil && res.OK && !res.Already {
+			extra := ""
+			if lab != nil {
+				extra = " + lab " + lab.Slot
+			}
+			s.finish(true, "REGISTERED %s %s%s (%s) in %s", s.t.CourseCode, hit.Slot, extra, hit.Faculty, res.Took.Round(time.Millisecond))
 			return
 		}
 		s.emit("err", "register: %s", errMsg(res, err))
@@ -303,4 +338,38 @@ func errMsg(r RegisterResult, err error) string {
 		return err.Error()
 	}
 	return r.Msg
+}
+
+// swapOut returns the held course the target may replace (and the codes that
+// leave with it: its co-requisite lab/theory).
+func (s *Sniper) swapOut() (*Course, map[string]bool) {
+	code := strings.ToUpper(strings.TrimSpace(s.t.SwapOut))
+	if code == "" {
+		return nil, nil
+	}
+	for i := range s.held {
+		if s.held[i].CourseCode == code {
+			gone := map[string]bool{code: true}
+			if p := coreqPartner(code, s.held); p != nil {
+				gone[p.CourseCode] = true
+			}
+			return &s.held[i], gone
+		}
+	}
+	return nil, nil
+}
+
+// clashKept reports a clash with a held course you'd keep (skips the target
+// itself and anything leaving in a swap).
+func (s *Sniper) clashKept(slot string, gone map[string]bool) *Course {
+	for i := range s.held {
+		h := s.held[i]
+		if gone[h.CourseCode] || h.CourseCode == s.t.CourseCode || coreqPartner(s.t.CourseCode, []Course{h}) != nil {
+			continue
+		}
+		if slotsClash(h.Slot, slot) {
+			return &h
+		}
+	}
+	return nil
 }

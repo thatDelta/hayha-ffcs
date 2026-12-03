@@ -480,9 +480,6 @@ func TestResetGates(t *testing.T) {
 	if err := (DropOp{Held: h["BMGT102L"], Registered: all}).Run(c, func(OpStep) {}); err == nil {
 		t.Fatal("must refuse while allow_drop is off")
 	}
-	if err := (DropOp{Held: h["BCSE307L"], Registered: all, AllowDrop: true}).Run(c, func(OpStep) {}); err == nil {
-		t.Fatal("must refuse a co-requisite course")
-	}
 	if fp.dropCalls != 0 {
 		t.Fatalf("dropCalls=%d", fp.dropCalls)
 	}

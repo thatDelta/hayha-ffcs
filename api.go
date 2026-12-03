@@ -467,8 +467,13 @@ func (c *Client) RegisterForm(endpoint string, form url.Values) (RegisterResult,
 }
 
 func classifyRegister(body string) (ok, already bool, msg string) {
-	low := strings.ToLower(body)
+	// Prefer the page's own message: bodies embed generic swal scripts, so
+	// scanning the whole body can match text that isn't the result.
 	msg = firstNonEmpty(infoMessage(body), extractAlert(body))
+	low := strings.ToLower(msg)
+	if msg == "" {
+		low = strings.ToLower(body)
+	}
 	switch {
 	case strings.Contains(low, "successfully registered"), strings.Contains(low, "registered successfully"):
 		return true, false, firstNonEmpty(msg, "Successfully Registered")
