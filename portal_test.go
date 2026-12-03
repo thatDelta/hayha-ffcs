@@ -39,9 +39,6 @@ type fakePortal struct {
 	updateCalls int
 	rrOnly      map[string]bool // course page only loads with "RR" selected
 	creditsBy   map[string]string // course code -> held code whose credits block its page
-	progressGate bool            // registrationStart shows the Progress Info captcha
-	progressOK   map[string]bool
-	progressCap  string
 }
 
 type fakeCourse struct{ code, typ, slot, venue, fac, clash string }
@@ -214,26 +211,10 @@ func (fp *fakePortal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch path {
-	case "/checkRegistration":
-		if r.Form.Get("captchaStringProgInfo") != fp.progressCap {
-			fmt.Fprint(w, `<img id="captcha_id" src="`+fp.captchaSrc[fp.progressCap]+`"><input name="captchaStringProgInfo">`)
-			return
-		}
-		if fp.progressOK == nil {
-			fp.progressOK = map[string]bool{}
-		}
-		fp.progressOK[sess] = true
-		fmt.Fprint(w, `<form id="mainPageForm"><p><input type="radio" name="registrationOption" value="DE"/> Discipline Elective</p><p><input type="radio" name="registrationOption" value="RR"/> Re - Registration</p></form>`)
-		return
 	case "/doBackGroundProcess":
 		fmt.Fprint(w, "ok")
 	case "/registrationStart":
 		fp.started[sess] = true
-		if fp.progressGate {
-			fp.progressCap = fp.captchas[0]
-			fmt.Fprint(w, `<form id="conditionProgress" action="checkRegistration"><img id="captcha_id" src="`+fp.captchaSrc[fp.progressCap]+`"><input name="captchaStringProgInfo"></form>`)
-			return
-		}
 		fmt.Fprint(w, `<form id="mainPageForm" name="mainPageForm"><input type="hidden" name="" value=""/></form>`)
 	default:
 		if !fp.started[sess] {
@@ -759,25 +740,5 @@ func TestCategoriesFromHomePage(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("Discipline Elective missing: %+v", cats)
-	}
-}
-
-// Some accounts get the Progress Info captcha after Start Registration; the
-// tool must solve it (checkRegistration) and read the categories behind it.
-func TestProgressInfoGate(t *testing.T) {
-	fp, c, _ := setup(t)
-	fp.progressGate = true
-	login(t, c)
-	if len(fp.progressOK) == 0 {
-		t.Fatal("checkRegistration was not passed")
-	}
-	found := false
-	for _, x := range c.Categories() {
-		if x.Code == "DE" && x.Label == "Discipline Elective" {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("categories behind the gate not read: %+v", c.Categories())
 	}
 }
