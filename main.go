@@ -19,7 +19,9 @@ func main() {
 	resetAll := flag.Bool("reset-all", false, "headless: drop and re-add every registered course, one at a time, with timings (asks you to type RESET)")
 	only := flag.String("only", "", "with --reset-all: comma-separated course codes to include")
 	dry := flag.Bool("dry-run", false, "with --reset-all: show the plan, send nothing destructive")
+	ip := flag.String("ip", "", "connect to this IP for vtopregcc.vit.ac.in (when your DNS can't find it)")
 	flag.Parse()
+	hostIPOverride = firstNonEmpty(*ip, os.Getenv("VTOP_IP"))
 
 	cfg, err := loadConfig()
 	if err != nil {
@@ -48,6 +50,7 @@ func main() {
 		logs = newLogBuf(500, nil)
 	}
 
+	dnsLog = logs.Printf
 	client := newClient(cfg.Endpoints, logs.Printf)
 	client.autoRelogin = cfg.AutoRelogin
 	if !*demo {

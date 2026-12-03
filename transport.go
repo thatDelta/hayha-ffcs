@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"sync"
 	"time"
@@ -35,7 +34,7 @@ func fetchAIA(url string) (*x509.Certificate, error) {
 	}
 	aiaMu.Unlock()
 
-	hc := &http.Client{Timeout: 10 * time.Second}
+	hc := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: fallbackDial}}
 	resp, err := hc.Get(url)
 	if err != nil {
 		return nil, fmt.Errorf("fetch intermediate cert: %w", err)
@@ -84,10 +83,7 @@ func verifyWithAIA(cs tls.ConnectionState) error {
 func newTransport() *http.Transport {
 	return &http.Transport{
 		Proxy: http.ProxyFromEnvironment,
-		DialContext: (&net.Dialer{
-			Timeout:   8 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
+		DialContext: fallbackDial,
 		TLSClientConfig: &tls.Config{
 			// Chain verification is done manually (with AIA completion) in
 			// VerifyConnection; hostname + chain are still fully checked.

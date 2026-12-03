@@ -26,7 +26,7 @@ hayha-ffcs
 
 The binary goes to `$(go env GOPATH)/bin`; add that to your PATH if `hayha-ffcs` isn't found. Update with the same command.
 
-If `@latest` still gives you an old version (the Go module proxy caches it for a while), install the release tag directly, e.g. `@v1.3.1`, or add `GOPROXY=direct`.
+If `@latest` still gives you an old version (the Go module proxy caches it for a while), install the release tag directly, e.g. `@v1.3.2`, or add `GOPROXY=direct`.
 
 ## Build from source
 
@@ -132,5 +132,6 @@ Pure-Go solver trained on 1,176 glyphs from real portal captchas: 94.6% per glyp
 
 ## Notes
 
+- **"lookup vtopregcc.vit.ac.in: no such host"**: your network's DNS can't find the portal. The tool then asks public DNS (1.1.1.1 / 8.8.8.8) itself and connects to that address, still verifying the portal's certificate. If that fails too, pass the address yourself: `hayha-ffcs --ip 122.187.117.185` (or set `VTOP_IP`).
 - The server sends an incomplete TLS chain. The client fetches the missing intermediate (as browsers do) and still verifies the full chain.
 - Not affiliated with VIT. Use responsibly and within university rules.
