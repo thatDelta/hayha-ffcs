@@ -44,6 +44,11 @@ type Client struct {
 	logf func(format string, args ...any)
 
 	FormCache string // dir for cached course pages ("" = off); see formcache.go
+
+	// Gate lets several snipers share one session: single reads take it
+	// shared, multi-step actions (register, swap, reset) take it exclusive so
+	// no poll lands between e.g. the Delete page and its confirm.
+	Gate sync.RWMutex
 }
 
 func newClient(ep Endpoints, logf func(string, ...any)) *Client {
@@ -390,7 +395,9 @@ func (c *Client) KeepAlive(interval time.Duration, stop <-chan struct{}) {
 			return
 		case <-t.C:
 			if c.loggedIn && time.Since(c.lastReq) >= interval {
+				c.Gate.RLock()
 				_, _ = c.Post(c.ep.Registered, mainForm())
+				c.Gate.RUnlock()
 			}
 		}
 	}
@@ -534,3 +541,6 @@ func newDebugLogger(path string) (*log.Logger, *os.File) {
 	}
 	return log.New(f, "", log.Ltime|log.Lmicroseconds), f
 }
+
+func (c *Client) shared(f func())    { c.Gate.RLock(); defer c.Gate.RUnlock(); f() }
+func (c *Client) exclusive(f func()) { c.Gate.Lock(); defer c.Gate.Unlock(); f() }

@@ -56,6 +56,9 @@ Watching is read-only: a course you don't hold can be polled while you keep ever
 - **Swap out** (e.g. `BCSE419L`): when the target section clashes with a course you hold, it confirms the target still has a seat *and* a compatible lab, then drops that course, registers the target, and restores the old course if the target fails. Needs `allow_drop`; without it the sniper only alerts.
 - Theory+lab courses register like the browser: select the theory (`viewCorrespondingCourse`, which lists the compatible labs), then theory+lab in one request.
 
+- **Queue**: `ctrl+a` adds the form to the queue and `ctrl+s` hunts everything queued at once, on one session. Reads interleave, while every register, swap or reset gets the session to itself, so a poll can never land between the Delete page and its confirm. If two queued swaps name the same course, the second finds it already gone and changes nothing.
+- **Categories** are read from your own main page at login (`registrationOption` radios), so names like Re-registration, Multidisciplinary Elective or baskets work. The built-in table is only a fallback.
+
 Without a swap course it never drops anything:
 - **course you hold** → polls the Modify screen and switches in place (slot filter defaults to your current slot)
 - **course you don't hold** → polls its sections and registers with the browser-identical request. Clashing sections are skipped.

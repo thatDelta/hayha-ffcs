@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -38,12 +39,14 @@ func categoryCode(name string) string {
 	return categoryCodes[strings.ToLower(strings.Join(strings.Fields(name), " "))]
 }
 
+var errUnknownCategory = errors.New("unknown category")
+
 // PrimeCategory selects the course category, as clicking it on the main page
 // does (processRegistrationOption). Read-only navigation.
 func (c *Client) PrimeCategory(category string) error {
-	code := categoryCode(category)
+	code := categoryFor(category, c.Categories())
 	if code == "" {
-		return errors.New("unknown category " + category)
+		return fmt.Errorf("%w %q", errUnknownCategory, category)
 	}
 	_, err := c.Post(c.ep.RegOption, url.Values{
 		"registrationOption": {code}, "pageSize": {"10"}, "page": {"1"},
@@ -64,7 +67,7 @@ var reCourseIDAttr = regexp.MustCompile(`data-parameter1="(CH_[A-Z0-9]+_\d+)"`)
 func (c *Client) FindCourseID(code string) (id, category string, err error) {
 	code = strings.ToUpper(strings.TrimSpace(code))
 	prefix := "CH_" + code + "_"
-	for _, cat := range categoryScanOrder {
+	for _, cat := range c.scanOrder() {
 		seen := map[string]bool{}
 		for page := 1; page <= 20; page++ {
 			body, err := c.Post(c.ep.RegOption, url.Values{

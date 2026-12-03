@@ -29,6 +29,7 @@ type Sniper struct {
 	running atomic.Bool
 	stop    chan struct{}
 	once    sync.Once
+	tag     string // "[CODE] " prefix when part of a queue
 }
 
 func defaultCourseID(code string) string {
@@ -54,7 +55,7 @@ func (s *Sniper) Stop() { s.once.Do(func() { close(s.stop) }) }
 
 func (s *Sniper) emit(level, format string, a ...any) {
 	select {
-	case s.Events <- SniperEvent{At: time.Now(), Level: level, Msg: fmt.Sprintf(format, a...)}:
+	case s.Events <- SniperEvent{At: time.Now(), Level: level, Msg: s.tag + fmt.Sprintf(format, a...)}:
 	default: // UI behind: drop chatter rather than block the hot path
 	}
 }
@@ -65,7 +66,7 @@ func (s *Sniper) finish(ok bool, format string, a ...any) {
 	if ok {
 		lvl = "ok"
 	}
-	s.Events <- SniperEvent{At: time.Now(), Level: lvl, Msg: fmt.Sprintf(format, a...), Done: true, Success: ok}
+	s.Events <- SniperEvent{At: time.Now(), Level: lvl, Msg: s.tag + fmt.Sprintf(format, a...), Done: true, Success: ok}
 }
 
 func (s *Sniper) heldCourse() *Course {
@@ -131,7 +132,9 @@ func (s *Sniper) loopModify(h Course) {
 		default:
 		}
 		t0 := time.Now()
-		m, err := s.c.ModifyPage(h)
+		var m *ModifyPage
+		var err error
+		s.c.shared(func() { m, err = s.c.ModifyPage(h) })
 		if err != nil {
 			if m != nil && m.Info != "" {
 				s.finish(false, "portal won't modify %s: %s", h.CourseCode, m.Info)
@@ -183,7 +186,8 @@ func (s *Sniper) loopModify(h Course) {
 			continue
 		}
 		s.emit("ok", "SEAT: %s %s %s — %d free; switching", best.Slot, best.Venue, best.Faculty, best.Seats)
-		res, err := s.c.UpdateSlot(h, m, *best, nil)
+		var res RegisterResult
+		s.c.exclusive(func() { res, err = s.c.UpdateSlot(h, m, *best, nil) })
 		if err != nil {
 			s.finish(false, "update: %v", err)
 			return
@@ -224,7 +228,9 @@ func (s *Sniper) loopAdd() {
 		default:
 		}
 		t0 := time.Now()
-		p, err := s.c.CoursePage(courseID)
+		var p *CoursePage
+		var err error
+		s.c.shared(func() { p, err = s.c.CoursePage(courseID) })
 		if err != nil {
 			if errors.Is(err, ErrSectionsHidden) {
 				s.finish(false, "you already hold %s — refresh My Courses and snipe again to use in-place modify", s.t.CourseCode)
@@ -284,7 +290,10 @@ func (s *Sniper) loopAdd() {
 		needSwap := out != nil && s.clashKept(hit.Slot, nil) != nil
 		if !needSwap && out != nil && p.needsLab() {
 			// theory fits beside the swap-out course; does a lab fit too?
-			if sel, err := s.c.SelectTheory(*hit); err == nil && pickLab(sel, "", s.t.LabSlotPref, func(l Section) bool { return s.clashKept(l.Slot, nil) == nil }) == nil {
+			var sel *CoursePage
+			var err error
+			s.c.shared(func() { sel, err = s.c.SelectTheory(*hit) })
+			if err == nil && pickLab(sel, "", s.t.LabSlotPref, func(l Section) bool { return s.clashKept(l.Slot, nil) == nil }) == nil {
 				needSwap = true
 			}
 		}
@@ -319,7 +328,11 @@ func (s *Sniper) loopAdd() {
 			}
 		}
 		s.emit("ok", "SEAT: %s %s %s — %d free; registering", hit.Slot, hit.Venue, hit.Faculty, hit.Seats)
-		res, lab, err := s.c.registerSection(p, *hit, "", s.t.LabSlotPref, func(l Section) bool { return s.clashKept(l.Slot, nil) == nil })
+		var res RegisterResult
+		var lab *Section
+		s.c.exclusive(func() {
+			res, lab, err = s.c.registerSection(p, *hit, "", s.t.LabSlotPref, func(l Section) bool { return s.clashKept(l.Slot, nil) == nil })
+		})
 		if err == nil && res.OK && !res.Already {
 			extra := ""
 			if lab != nil {
@@ -372,4 +385,50 @@ func (s *Sniper) clashKept(slot string, gone map[string]bool) *Course {
 		}
 	}
 	return nil
+}
+
+// Squad runs a queue of targets on one session. Each target is its own
+// sniper; reads interleave, while registers/swaps take the session
+// exclusively (Client.Gate). Events from all of them share one channel,
+// tagged with the course code.
+type Squad struct {
+	Snipers []*Sniper
+	Events  chan SniperEvent
+}
+
+func newSquad(c *Client, cfg Config, targets []SnipeTarget, held []Course) *Squad {
+	q := &Squad{Events: make(chan SniperEvent, 1024)}
+	for _, t := range targets {
+		s := newSniper(c, cfg, t, held)
+		s.Events = q.Events
+		if len(targets) > 1 {
+			s.tag = "[" + s.t.CourseCode + "] "
+		}
+		q.Snipers = append(q.Snipers, s)
+	}
+	return q
+}
+
+func (q *Squad) Start() {
+	for i, s := range q.Snipers {
+		s.Start()
+		if i < len(q.Snipers)-1 {
+			time.Sleep(50 * time.Millisecond) // stagger first polls
+		}
+	}
+}
+
+func (q *Squad) Stop() {
+	for _, s := range q.Snipers {
+		s.Stop()
+	}
+}
+
+func (q *Squad) Running() bool {
+	for _, s := range q.Snipers {
+		if s.Running() {
+			return true
+		}
+	}
+	return false
 }

@@ -41,6 +41,9 @@ func (op SwapOp) Run(c *Client, emit func(OpStep)) error {
 		outLabClass = bareClassID(outLab.ClassIDs[0])
 	}
 
+	c.Gate.Lock()
+	defer c.Gate.Unlock()
+
 	// 1. read-only: re-confirm the seat and pick the lab BEFORE dropping
 	t0 := time.Now()
 	sel, th, lab := op.Target, op.Theory, (*Section)(nil)

@@ -119,7 +119,8 @@ type model struct {
 	// sniper
 	snipeIn    []textinput.Model
 	snipeFocus int
-	sniper     *Sniper
+	sniper     *Squad
+	queue      []SnipeTarget
 	snipeLog   []string
 
 	// sections browser
@@ -443,17 +444,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.snipeLog = m.snipeLog[len(m.snipeLog)-300:]
 		}
 		m.logs.Printf("sniper: %s", ev.Msg)
-		if ev.Done {
-			if ev.Success {
-				m.status = successStyle.Render(ev.Msg)
-				return m, coursesCmd(m.client)
-			}
-			return m, nil
+		var cmds []tea.Cmd
+		if ev.Done && ev.Success {
+			m.status = successStyle.Render(ev.Msg)
+			cmds = append(cmds, coursesCmd(m.client))
 		}
-		if m.sniper != nil {
-			return m, waitSniper(m.sniper.Events)
+		if m.sniper != nil && (!ev.Done || m.sniper.Running() || len(m.sniper.Events) > 0) {
+			cmds = append(cmds, waitSniper(m.sniper.Events))
 		}
-		return m, nil
+		return m, tea.Batch(cmds...)
 
 	case discoverMsg:
 		m.busy = ""
@@ -719,6 +718,27 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m.startSniper()
 			}
 			return m, nil
+		case "ctrl+a":
+			if !running {
+				t := m.formTarget()
+				if t.CourseCode == "" {
+					m.snipeLog = append(m.snipeLog, errStyle.Render("course code required"))
+					return m, nil
+				}
+				m.queue = append(m.queue, t)
+				m.snipeLog = append(m.snipeLog, accentStyle.Render("queued "+describeTarget(t)))
+				for i := range m.snipeIn {
+					m.snipeIn[i].SetValue("")
+				}
+				m.setSnipeFocus(0)
+			}
+			return m, nil
+		case "ctrl+d":
+			if !running && len(m.queue) > 0 {
+				m.queue = nil
+				m.snipeLog = append(m.snipeLog, dimStyle.Render("queue cleared"))
+			}
+			return m, nil
 		case "tab", "down":
 			if !running {
 				m.setSnipeFocus((m.snipeFocus + 1) % len(m.snipeIn))
@@ -837,6 +857,27 @@ func (m model) visibleOptions() []ModOption {
 }
 
 func (m model) startSniper() (tea.Model, tea.Cmd) {
+	targets := append([]SnipeTarget(nil), m.queue...)
+	if t := m.formTarget(); t.CourseCode != "" {
+		targets = append(targets, t)
+	}
+	return m.startSquad(targets)
+}
+
+func describeTarget(t SnipeTarget) string {
+	s := t.CourseCode
+	for _, p := range []string{t.FacultyPref, t.SlotPref, t.LabSlotPref} {
+		if p != "" {
+			s += " / " + p
+		}
+	}
+	if t.SwapOut != "" {
+		s += " (swap out " + t.SwapOut + ")"
+	}
+	return s
+}
+
+func (m model) formTarget() SnipeTarget {
 	t := SnipeTarget{
 		CourseCode:  strings.ToUpper(strings.TrimSpace(m.snipeIn[0].Value())),
 		FacultyPref: strings.TrimSpace(m.snipeIn[1].Value()),
@@ -849,11 +890,15 @@ func (m model) startSniper() (tea.Model, tea.Cmd) {
 			t.CourseID, t.ClassID, t.CourseType = ct.CourseID, ct.ClassID, ct.CourseType
 		}
 	}
-	return m.startSniperWith(t)
+	return t
 }
 
 func (m model) startSniperWith(t SnipeTarget) (tea.Model, tea.Cmd) {
-	if t.CourseCode == "" {
+	return m.startSquad([]SnipeTarget{t})
+}
+
+func (m model) startSquad(targets []SnipeTarget) (tea.Model, tea.Cmd) {
+	if len(targets) == 0 {
 		m.snipeLog = append(m.snipeLog, errStyle.Render("course code required"))
 		return m, nil
 	}
@@ -864,7 +909,11 @@ func (m model) startSniperWith(t SnipeTarget) (tea.Model, tea.Cmd) {
 	if m.sniper != nil {
 		m.sniper.Stop()
 	}
-	m.sniper = newSniper(m.client, m.cfg, t, m.courses)
+	m.sniper = newSquad(m.client, m.cfg, targets, m.courses)
+	m.queue = nil
+	for _, t := range targets {
+		m.snipeLog = append(m.snipeLog, accentStyle.Render("hunting "+describeTarget(t)))
+	}
 	m.sniper.Start()
 	return m, waitSniper(m.sniper.Events)
 }
@@ -925,6 +974,12 @@ func (m model) viewLogin() string {
 			p = accentStyle.Render("› ")
 		}
 		b.WriteString(fmt.Sprintf("%s%-9s %s\n", p, headerStyle.Render(labels[i]), in.View()))
+	}
+	if len(m.queue) > 0 {
+		b.WriteString("\n" + headerStyle.Render(fmt.Sprintf("Queue (%d)", len(m.queue))) + dimStyle.Render("  — ctrl+s hunts all of these plus the form, on one session") + "\n")
+		for i, t := range m.queue {
+			b.WriteString(fmt.Sprintf("  %d. %s\n", i+1, describeTarget(t)))
+		}
 	}
 	if m.loginErr != "" {
 		b.WriteString("\n" + errStyle.Render("✗ "+m.loginErr) + "\n")
@@ -1262,7 +1317,7 @@ func (m model) viewSniper() string {
 	if running {
 		b.WriteString(warnStyle.Render("ctrl+x/esc stop"))
 	} else {
-		b.WriteString(accentStyle.Render("ctrl+s start") + dimStyle.Render("   tab next field   esc back"))
+		b.WriteString(accentStyle.Render("ctrl+s start") + dimStyle.Render("   ctrl+a add to queue   ctrl+d clear queue   tab next field   esc back"))
 	}
 	b.WriteString("\n\n")
 	n := m.height - 16

@@ -131,6 +131,8 @@ func (op DropOp) Run(c *Client, emit func(OpStep)) error {
 		emit(OpStep{Step: "dry-run", Status: "ok", Detail: "nothing was sent"})
 		return nil
 	}
+	c.Gate.Lock()
+	defer c.Gate.Unlock()
 	snap, err := writeSnapshot(snapshot{Time: time.Now(), Action: "attendance-reset", Course: th, Registered: op.Registered})
 	if err != nil {
 		emit(OpStep{Step: "snapshot", Status: "failed", Detail: err.Error()})
@@ -177,21 +179,29 @@ func (op DropOp) Run(c *Client, emit func(OpStep)) error {
 func dropCourse(c *Client, th Course, emit func(OpStep)) (bool, error) {
 	tp := time.Now()
 	if th.CourseCat != "" {
-		if err := c.PrimeCategory(th.CourseCat); err != nil {
+		if err := c.PrimeCategory(th.CourseCat); errors.Is(err, errUnknownCategory) {
+			emit(OpStep{Step: "category", Status: "warn", Detail: err.Error() + " — continuing without selecting it"})
+		} else if err != nil {
 			emit(OpStep{Step: "category", Status: "failed", Detail: err.Error() + " — nothing was changed"})
 			return false, err
 		}
 	}
-	if _, _, err := c.RegisteredCourses(); err != nil {
+	now, _, err := c.RegisteredCourses()
+	if err != nil {
 		emit(OpStep{Step: "open delete", Status: "failed", Detail: "View/Modify: " + err.Error() + " — nothing was changed"})
 		return false, err
+	}
+	if !holds(now, th.CourseCode) {
+		// e.g. another queued swap already gave it up
+		emit(OpStep{Step: "open delete", Status: "failed", Detail: th.CourseCode + " is no longer registered — nothing was changed"})
+		return false, errors.New(th.CourseCode + " not held")
 	}
 	conf, err := c.DropInit(th.CourseID)
 	if err != nil {
 		emit(OpStep{Step: "open delete", Status: "failed", Detail: err.Error() + " — nothing was changed", Took: time.Since(tp)})
 		return false, err
 	}
-	emit(OpStep{Step: "open delete", Status: "ok", Detail: "confirmation form loaded (category " + firstNonEmpty(categoryCode(th.CourseCat), "?") + ")", Took: time.Since(tp)})
+	emit(OpStep{Step: "open delete", Status: "ok", Detail: "confirmation form loaded (category " + firstNonEmpty(categoryFor(th.CourseCat, c.Categories()), "?") + ")", Took: time.Since(tp)})
 
 	// --- point of no return ---
 	t0 := time.Now()
