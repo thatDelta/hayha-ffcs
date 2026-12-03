@@ -72,6 +72,10 @@ Requests on one session go out one at a time. The poll floor is 250 ms. A keep-a
 
 ## Attendance reset (off by default)
 
+There are two methods. The tool picks per course:
+- **Modify (never dropped):** soft skills (which can't be dropped) and theory-only courses with a free section. It switches to another section (same slot first, never one that clashes) and straight back to your class via the portal's Update. You hold the course throughout; the worst case is ending up in the temporary section.
+- **Drop + re-add:** theory+lab pairs (the portal refuses Modify for them) and theory-only courses with no free section.
+
 Sequence: drop → reload the course page (it appears once dropped) → register **your same class** with the page's exact request (30 ms retries for 8 s) → verify. A snapshot is written to `~/.vtop-sniper/snapshots/` first, and `d` does a dry run.
 
 The delete flow was verified live (2026-12-03, one course dropped and re-added to the same class):

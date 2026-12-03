@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -88,8 +89,9 @@ func runResetAll(c *Client, cfg Config, onlyList string, dry bool) int {
 		return 0
 	}
 	if !dry {
-		fmt.Fprintln(os.Stderr, "\nEach course is dropped and immediately re-registered in the same class.")
-		fmt.Fprintln(os.Stderr, "A seat is free for roughly a second per course; someone else could take it.")
+		fmt.Fprintln(os.Stderr, "\nSoft skills / theory-only: switched to a free section and straight back (never dropped).")
+		fmt.Fprintln(os.Stderr, "Theory+lab pairs (and courses with no free section): dropped and re-registered in the same classes.")
+		fmt.Fprintln(os.Stderr, "Your own seat is free for about a second per course; someone else could take it.")
 		if prompt("Type RESET to start: ", false) != "RESET" {
 			fmt.Fprintln(os.Stderr, "cancelled — nothing was sent")
 			return 1
@@ -121,19 +123,51 @@ func runResetAll(c *Client, cfg Config, onlyList string, dry bool) int {
 		var dropAt, backAt time.Duration
 		t0 := time.Now()
 		ok := true
-		err = DropOp{Held: *held, Registered: fresh, AllowDrop: true, DryRun: dry}.Run(c, func(s OpStep) {
+		emit := func(s OpStep) {
 			line := fmt.Sprintf("  %-12s %-8s %7s  %s", s.Step, s.Status, s.Took.Round(time.Millisecond), s.Detail)
 			fmt.Fprintln(os.Stderr, line)
 			rep.WriteString(line + "\n")
 			switch {
-			case s.Step == "drop" && s.Status == "ok":
+			case (s.Step == "drop" || s.Step == "switch away") && s.Status == "ok":
 				dropAt = time.Since(t0)
-			case s.Step == "re-add" && s.Status == "ok":
+			case (s.Step == "re-add" || s.Step == "switch back") && s.Status == "ok":
 				backAt = time.Since(t0)
 			case s.Status == "CRITICAL" || s.Status == "failed":
 				ok = false
 			}
-		})
+		}
+		coreq := coreqPartner(held.CourseCode, fresh) != nil
+		useDrop := coreq
+		if !coreq {
+			mop := ModResetOp{Held: *held, Registered: fresh}
+			if dry {
+				if tmp, perr := mop.Plan(c); perr == nil {
+					emit(OpStep{Step: "plan", Status: "ok", Detail: fmt.Sprintf("modify: switch to %s %s %s (%d free) and straight back — never dropped", tmp.Slot, tmp.Venue, tmp.Faculty, tmp.Seats)})
+				} else if held.CourseType == "SS" {
+					emit(OpStep{Step: "plan", Status: "skip", Detail: "soft skills can't be dropped and " + perr.Error() + " — would be skipped"})
+				} else {
+					emit(OpStep{Step: "plan", Status: "ok", Detail: "modify not possible (" + perr.Error() + ") — would drop and re-add"})
+					useDrop = true
+				}
+			} else {
+				err = mop.Run(c, emit)
+				switch {
+				case errors.Is(err, errNoTempSection) && held.CourseType == "SS":
+					line := "  skipped: soft skills can't be dropped and there's no section to switch through"
+					fmt.Fprintln(os.Stderr, line)
+					rep.WriteString(line + "\n")
+					err = nil
+				case errors.Is(err, errNoTempSection):
+					line := "  modify not possible — dropping and re-adding instead"
+					fmt.Fprintln(os.Stderr, line)
+					rep.WriteString(line + "\n")
+					useDrop, err = true, nil
+				}
+			}
+		}
+		if useDrop {
+			err = DropOp{Held: *held, Registered: fresh, AllowDrop: true, DryRun: dry}.Run(c, emit)
+		}
 		if dropAt > 0 && backAt > 0 {
 			line := fmt.Sprintf("  seat free for ≈ %s (drop confirmed → re-registered)", (backAt - dropAt).Round(time.Millisecond))
 			fmt.Fprintln(os.Stderr, line)

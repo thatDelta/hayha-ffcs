@@ -630,3 +630,21 @@ func TestFindCourseID(t *testing.T) {
 		t.Fatal("unknown course must fail")
 	}
 }
+
+func TestModifyResetRoundTrip(t *testing.T) {
+	fp, c, _ := setup(t)
+	t.Setenv("HOME", t.TempDir())
+	login(t, c)
+	h := heldMap(t, c)
+	var all []Course
+	for _, v := range h {
+		all = append(all, v)
+	}
+	var steps []OpStep
+	if err := (ModResetOp{Held: h["BSTS302P"], Registered: all}).Run(c, func(s OpStep) { steps = append(steps, s) }); err != nil {
+		t.Fatalf("modify reset failed: %v\n%+v", err, steps)
+	}
+	if fp.held["BSTS302P"] != "CH2026279900101" || fp.updateCalls != 2 || fp.dropCalls != 0 {
+		t.Fatalf("not back in own class: %v updates=%d drops=%d\n%+v", fp.held, fp.updateCalls, fp.dropCalls, steps)
+	}
+}
