@@ -319,6 +319,13 @@ func (c *Client) enterRegistration() error {
 	if status >= 400 || isLoginPage(body) {
 		return fmt.Errorf("%s: HTTP %d", c.ep.StartRegistration, status)
 	}
+	if isProgressGate(body) {
+		if b, err := c.passProgressGate(body); err != nil {
+			c.logf("progress info: %v (carrying on without it)", err)
+		} else {
+			body = b
+		}
+	}
 	c.mainHTML = body
 	// registrationStart often lands on the "Progress Info" captcha page, not
 	// the category list. The portal's Home button (viewRegOption) loads the

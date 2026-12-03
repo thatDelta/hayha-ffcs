@@ -26,7 +26,7 @@ hayha-ffcs
 
 The binary goes to `$(go env GOPATH)/bin`; add that to your PATH if `hayha-ffcs` isn't found. Update with the same command.
 
-If `@latest` still gives you an old version (the Go module proxy caches it for a while), install the release tag directly, e.g. `@v1.2.1`, or add `GOPROXY=direct`.
+If `@latest` still gives you an old version (the Go module proxy caches it for a while), install the release tag directly, e.g. `@v1.3.0`, or add `GOPROXY=direct`.
 
 ## Build from source
 
@@ -129,6 +129,8 @@ It's still **off by default** (`"allow_drop": false`): you turn it on. Dropping 
 ## Captcha
 
 Pure-Go solver trained on 1,176 glyphs from real portal captchas: 94.6% per glyph (leave-one-out). It only submits reads where every glyph's margin is ≥ 0.7, and 96.7% of those were correct. Otherwise it fetches a fresh captcha, which costs no attempt. A wrong password stops auto-login immediately.
+
+After Start Registration, VTOP can show a **Progress Info** page with a second captcha. The tool solves that one too (`checkRegistration`), the same way, before reading your categories. Some accounts can't register anything until it's passed.
 
 ## Notes
 
