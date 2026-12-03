@@ -21,6 +21,9 @@ CGO_ENABLED=0 go build -o hayha-ffcs .
 ./hayha-ffcs --demo              # TUI on offline sample data (nothing sent)
 ./hayha-ffcs --discover out-dir  # log in, save read-only pages + endpoint list, exit
 ./hayha-ffcs --debug             # log every request to vtop-debug.log (password redacted)
+./hayha-ffcs --reset-all --dry-run   # plan for resetting every course, nothing dropped
+./hayha-ffcs --reset-all             # drop + re-add each course in turn, with timings (type RESET to start)
+./hayha-ffcs --reset-all --only BCSE418L,BMGT102L
 ```
 
 Credentials: `VTOP_USER` / `VTOP_PASS` env vars, or the login screen. With both set, it logs in by itself.

@@ -16,6 +16,9 @@ func main() {
 	debug := flag.Bool("debug", false, "log every request (passwords redacted) to vtop-debug.log")
 	demo := flag.Bool("demo", false, "run the TUI on offline sample data (no network)")
 	discover := flag.String("discover", "", "headless: log in, crawl read-only views into `DIR`, then exit")
+	resetAll := flag.Bool("reset-all", false, "headless: drop and re-add every registered course, one at a time, with timings (asks you to type RESET)")
+	only := flag.String("only", "", "with --reset-all: comma-separated course codes to include")
+	dry := flag.Bool("dry-run", false, "with --reset-all: show the plan, send nothing destructive")
 	flag.Parse()
 
 	cfg, err := loadConfig()
@@ -53,6 +56,9 @@ func main() {
 
 	if *discover != "" {
 		os.Exit(runDiscover(client, cfg, *discover, logs))
+	}
+	if *resetAll {
+		os.Exit(runResetAll(client, cfg, *only, *dry))
 	}
 
 	p := tea.NewProgram(initialModel(cfg, client, logs, *demo), tea.WithAltScreen())
