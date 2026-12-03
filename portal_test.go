@@ -38,6 +38,7 @@ type fakePortal struct {
 	pageCalls   int // processCourseRegistration requests
 	updateCalls int
 	rrOnly      map[string]bool // course page only loads with "RR" selected
+	creditsBy   map[string]string // course code -> held code whose credits block its page
 }
 
 type fakeCourse struct{ code, typ, slot, venue, fac, clash string }
@@ -245,6 +246,12 @@ func (fp *fakePortal) serveApp(w http.ResponseWriter, r *http.Request, path stri
 			return
 		}
 		code := strings.TrimSuffix(strings.TrimPrefix(r.Form.Get("courseId"), "CH_"), "_00100")
+		if by, ok := fp.creditsBy[code]; ok {
+			if _, holding := fp.held[by]; holding {
+				fmt.Fprint(w, `<script>var info = null; var infoMessage = "You are not permitted to register since you have already earned the required number of credits."; var showFlag = 1;</script>`)
+				return
+			}
+		}
 		if fp.rrOnly[code] && fp.primed != "RR" {
 			fmt.Fprint(w, `<html><body>no sections</body></html>`)
 			return
@@ -676,5 +683,41 @@ func TestResetReRegistrationCategory(t *testing.T) {
 	}
 	if c.categoryOf("CH_BMGT102L_00100") != "RR" {
 		t.Fatalf("category not learned: %q", c.categoryOf("CH_BMGT102L_00100"))
+	}
+}
+
+// Quick-peek: BCSE303L's page is refused while BMGT102L is held; the peek
+// drops BMGT102L, reads BCSE303L, and re-registers BMGT102L's class.
+func TestQuickPeek(t *testing.T) {
+	fp, c, _ := setup(t)
+	t.Setenv("HOME", t.TempDir())
+	login(t, c)
+	fp.creditsBy = map[string]string{"BCSE303L": "BMGT102L"}
+	if _, err := c.CoursePage("CH_BCSE303L_00100"); err == nil || !isCreditsDone(err.Error()) {
+		t.Fatalf("expected the credits refusal before the peek, got %v", err)
+	}
+	h := heldMap(t, c)
+	var all []Course
+	for _, v := range h {
+		all = append(all, v)
+	}
+	var steps []OpStep
+	op := PeekOp{Held: h["BMGT102L"], Registered: all, AllowDrop: true,
+		Targets: []ListedCourse{{CourseID: "CH_BCSE303L_00100", Code: "BCSE303L"}}}
+	if err := op.Run(c, func(s OpStep) { steps = append(steps, s) }); err != nil {
+		t.Fatalf("peek failed: %v\n%+v", err, steps)
+	}
+	if fp.held["BMGT102L"] != "CH2026279901103" {
+		t.Fatalf("BMGT102L not restored: %v\n%+v", fp.held, steps)
+	}
+	for _, s := range steps {
+		t.Logf("%-14s %-6s %s", s.Step, s.Status, s.Detail)
+	}
+	r, ok := lastPeek("CH_BCSE303L_00100")
+	if !ok || len(r.Page.Theory) != 2 {
+		t.Fatalf("peek result missing: %+v\n%+v", r, steps)
+	}
+	if err := (PeekOp{Held: h["BMGT102L"], Registered: all, Targets: op.Targets}).Run(c, func(OpStep) {}); err == nil {
+		t.Fatal("peek ran with drops off")
 	}
 }

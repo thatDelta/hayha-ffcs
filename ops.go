@@ -76,6 +76,10 @@ func coreqPartner(code string, held []Course) *Course {
 }
 
 type DropOp struct {
+	// AfterDrop runs once the portal confirms the drop, before the re-add
+	// (quick-peek reads blocked course pages here). Keep it short: the seat
+	// is open while it runs.
+	AfterDrop func(emit func(OpStep))
 	Held       Course
 	Registered []Course
 	AllowDrop  bool
@@ -159,6 +163,9 @@ func (op DropOp) Run(c *Client, emit func(OpStep)) error {
 		return err
 	}
 
+	if dropped && op.AfterDrop != nil {
+		op.AfterDrop(emit)
+	}
 	t1 := time.Now()
 	if dropped {
 		if pre != nil {

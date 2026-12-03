@@ -26,7 +26,7 @@ hayha-ffcs
 
 The binary goes to `$(go env GOPATH)/bin`; add that to your PATH if `hayha-ffcs` isn't found. Update with the same command.
 
-If `@latest` still gives you an old version (the Go module proxy caches it for a while), install the release tag directly, e.g. `@v1.1.3`, or add `GOPROXY=direct`.
+If `@latest` still gives you an old version (the Go module proxy caches it for a while), install the release tag directly, e.g. `@v1.2.0`, or add `GOPROXY=direct`.
 
 ## Build from source
 
@@ -71,6 +71,8 @@ Menu → **Browse courses** → a category (your own list from the portal) → a
 - `x` **swap**: drops the one clashing course (and its lab) and takes this section. It re-checks the seat first and restores the old course if the target fails. Needs `allow_drop`.
 - `w` **watch**: snipes it, with the swap course filled in when it clashes
 - `c` **cart**: adds it to the timetable preview only (Timetable → `p` to preview, `x` to clear). Courses a swap would remove are hidden, cart sections show in pink, and clashes show in red.
+
+**Quick-peek (completed categories).** Once a category's credits are complete (e.g. you hold an HSM course), the portal hides the sections of every other course in it. In that category's list, `tab` marks courses (up to 6) and `ctrl+p` peeks: it drops your course there, reads the marked courses' sections, and re-registers your same class through the reset path (snapshot first, then verify). Your seat is open for roughly 0.5–3 s, and it reads courses for 1.5 s at most. Afterwards `enter` on a peeked course (◌) shows what was read, with the time. Taking one of them still needs your course there dropped first. Needs drops on (`D`).
 
 ## Sections & in-place modify (My Courses → `s`)
 

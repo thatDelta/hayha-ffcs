@@ -76,6 +76,7 @@ type sectionsMsg struct {
 	mod    *ModifyPage
 	page   *CoursePage
 	err    error
+	peekedAt time.Time // non-zero: sections from a quick-peek, not live
 }
 type switchMsg struct {
 	res RegisterResult
@@ -164,6 +165,10 @@ type model struct {
 	listCur    int
 	listFilter textinput.Model
 	listErr    string
+	listMark   map[string]bool // courses marked for a quick-peek
+	peekAsk    string          // confirmation text while waiting for Y
+	peekDonor  Course
+	peekLines  []string
 
 	// cart (timetable preview only)
 	cart      []cartItem
@@ -293,6 +298,11 @@ func sectionsCmd(c *Client, course Course, held bool, demo bool) tea.Cmd {
 		}
 		id := firstNonEmpty(course.CourseID, defaultCourseID(course.CourseCode))
 		p, err := c.CoursePage(id)
+		if err != nil && isCreditsDone(err.Error()) {
+			if r, ok := lastPeek(id); ok {
+				return sectionsMsg{course: course, page: r.Page, peekedAt: r.At}
+			}
+		}
 		return sectionsMsg{course: course, page: p, err: err}
 	}
 }
@@ -425,6 +435,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case sectionsMsg:
 		m.busy = ""
 		m.secMod, m.secPage, m.secErr = msg.mod, msg.page, ""
+		if !msg.peekedAt.IsZero() {
+			m.secErr = fmt.Sprintf("Read by quick-peek at %s — seats may have changed since. Taking one of these needs the category's credits freed first (drop your course there), so add/swap from here will be refused by the portal.", msg.peekedAt.Format("15:04:05"))
+		}
 		if msg.err != nil {
 			m.secErr = msg.err.Error()
 			if errors.Is(msg.err, ErrSectionsHidden) {
@@ -503,6 +516,23 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.secSel, m.secLabCur = msg.page, 0
+		return m, nil
+
+	case peekMsg:
+		m.busy = ""
+		m.peekLines = nil
+		for _, s := range msg.steps {
+			m.peekLines = append(m.peekLines, fmtStep(s))
+		}
+		if msg.err != "" {
+			m.peekLines = append(m.peekLines, errStyle.Render("✗ "+msg.err))
+		} else {
+			m.peekLines = append(m.peekLines, successStyle.Render("✓ peek done — enter on a marked course shows what was read"))
+		}
+		m.listMark = nil
+		if !m.demo {
+			return m, coursesCmd(m.client)
+		}
 		return m, nil
 
 	case actionMsg:

@@ -151,6 +151,15 @@ func (m model) visibleList() []ListedCourse {
 
 func (m model) keyBrowseList(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	vis := m.visibleList()
+	if m.peekAsk != "" {
+		m.peekAsk = ""
+		if k.String() != "Y" && k.String() != "y" {
+			m.peekLines = []string{dimStyle.Render("peek cancelled")}
+			return m, nil
+		}
+		m.busy = "peeking…"
+		return m, peekCmd(m.client, PeekOp{Held: m.peekDonor, Registered: m.courses, Targets: m.peekTargets(), AllowDrop: m.cfg.AllowDrop && !m.demo})
+	}
 	switch k.String() {
 	case "esc":
 		m.screen = screenBrowseCats
@@ -165,6 +174,20 @@ func (m model) keyBrowseList(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.listCur++
 		}
 		return m, nil
+	case "tab":
+		if m.listCur < len(vis) {
+			if m.listMark == nil {
+				m.listMark = map[string]bool{}
+			}
+			id := vis[m.listCur].CourseID
+			m.listMark[id] = !m.listMark[id]
+			if m.listCur < len(vis)-1 {
+				m.listCur++
+			}
+		}
+		return m, nil
+	case "ctrl+p":
+		return m.startPeek()
 	case "ctrl+r":
 		m.busy = "reloading…"
 		return m, listCmd(m.client, m.listCat.Code, m.demo)
@@ -383,7 +406,7 @@ func (m model) viewBrowseCats() string {
 
 func (m model) viewBrowseList() string {
 	var b strings.Builder
-	b.WriteString(header("Browse · "+firstNonEmpty(m.listCat.Label, m.listCat.Code), "type to filter  ↑↓ move  enter sections  ctrl+r reload  esc back"))
+	b.WriteString(header("Browse · "+firstNonEmpty(m.listCat.Label, m.listCat.Code), "type to filter  ↑↓ move  enter sections  tab mark  ctrl+p quick-peek  ctrl+r reload  esc back"))
 	b.WriteString(headerStyle.Render("⌕ ") + m.listFilter.View() + "\n\n")
 	if m.listErr != "" {
 		b.WriteString(errStyle.Render("✗ "+m.listErr) + "\n")
@@ -411,6 +434,10 @@ func (m model) viewBrowseList() string {
 		mark := "  "
 		if held[l.Code] {
 			mark = successStyle.Render("● ")
+		} else if m.listMark[l.CourseID] {
+			mark = accentStyle.Render("◆ ")
+		} else if _, ok := lastPeek(l.CourseID); ok {
+			mark = dimStyle.Render("◌ ")
 		}
 		line := fmt.Sprintf("%-9s %-38s %-4s %-5s %-9s", l.Code, title, l.Type, l.Credits, l.Coreq)
 		if i == m.listCur {
@@ -423,6 +450,13 @@ func (m model) viewBrowseList() string {
 		b.WriteString(dimStyle.Render("  no courses") + "\n")
 	}
 	b.WriteString("\n" + dimStyle.Render(fmt.Sprintf("%d courses  ", len(vis))) + successStyle.Render("●") + dimStyle.Render(" = you hold it"))
+	b.WriteString(dimStyle.Render("   ") + accentStyle.Render("◆") + dimStyle.Render(" marked   ◌ peeked"))
+	if m.peekAsk != "" {
+		b.WriteString("\n\n" + errStyle.Render(m.peekAsk))
+	}
+	for _, l := range m.peekLines {
+		b.WriteString("\n" + l)
+	}
 	return b.String()
 }
 
@@ -506,4 +540,67 @@ func (m *model) queueTarget(t SnipeTarget) {
 		}
 	}
 	m.queue = append(m.queue, t)
+}
+
+type peekMsg struct {
+	steps []OpStep
+	err   string
+}
+
+func peekCmd(c *Client, op PeekOp) tea.Cmd {
+	return func() tea.Msg {
+		var steps []OpStep
+		err := op.Run(c, func(s OpStep) { steps = append(steps, s) })
+		return peekMsg{steps: steps, err: errString(err)}
+	}
+}
+
+// peekTargets: the marked courses (or the highlighted one), never one you hold.
+func (m model) peekTargets() []ListedCourse {
+	held := map[string]bool{}
+	for _, c := range m.courses {
+		held[c.CourseCode] = true
+	}
+	var out []ListedCourse
+	for _, l := range m.list {
+		if m.listMark[l.CourseID] && !held[l.Code] {
+			out = append(out, l)
+		}
+	}
+	if len(out) == 0 {
+		if vis := m.visibleList(); m.listCur < len(vis) && !held[vis[m.listCur].Code] {
+			out = append(out, vis[m.listCur])
+		}
+	}
+	return out
+}
+
+func (m model) startPeek() (tea.Model, tea.Cmd) {
+	m.peekLines = nil
+	targets := m.peekTargets()
+	if len(targets) == 0 {
+		m.peekLines = []string{warnStyle.Render("mark courses you don't hold with tab first")}
+		return m, nil
+	}
+	donor, ok := peekDonor(m.client, m.listCat.Code, m.courses)
+	if !ok {
+		m.peekLines = []string{warnStyle.Render("you hold no course in this category, so nothing is blocked here — enter opens sections normally")}
+		return m, nil
+	}
+	if !m.cfg.AllowDrop || m.demo {
+		m.peekLines = []string{warnStyle.Render("a peek drops " + donor.CourseCode + " for a moment: press D on the menu to turn drops on")}
+		return m, nil
+	}
+	if len(targets) > peekMax {
+		targets = targets[:peekMax]
+	}
+	var codes []string
+	for _, t := range targets {
+		codes = append(codes, t.Code)
+	}
+	m.peekDonor = donor
+	m.peekAsk = fmt.Sprintf("Quick-peek: drop %s (%s), read %s, then re-register %s in the same class.\nYour seat is open for roughly %.1f–%.1f s. Y to go, any other key cancels.",
+		donor.CourseCode, donor.Slot, strings.Join(codes, ", "), donor.CourseCode,
+		0.3+0.1*float64(len(targets)), 2.0+0.2*float64(len(targets)))
+	return m, nil
 }
