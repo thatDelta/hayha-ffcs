@@ -23,6 +23,7 @@ func configPath() string {
 func defaultConfig() Config {
 	return Config{
 		PollMs:       500,
+		AllowDrop:    true,
 		AutoCaptcha:  true,
 		AutoRelogin:  true,
 		KeepAliveSec: 60,
@@ -73,9 +74,14 @@ func (c *Config) normalize() {
 	}
 	// Floor protects your account: the portal serialises requests per session
 	// and its docs report soft-locks under heavy polling.
+	// 0.5 s between checks by default (±25% jitter, pace.go); with the
+	// request itself that's a check every ~0.8-1.1 s. Floor 250 ms.
 	if c.PollMs < 250 {
 		c.PollMs = 250
 	}
+	// Drops are on unless turned off in Settings (drops_off). The old
+	// allow_drop:false default is ignored.
+	c.AllowDrop = !c.DropsOff
 	if c.KeepAliveSec <= 0 {
 		c.KeepAliveSec = 60
 	}

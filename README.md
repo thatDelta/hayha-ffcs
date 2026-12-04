@@ -26,7 +26,7 @@ hayha-ffcs
 
 The binary goes to `$(go env GOPATH)/bin`; add that to your PATH if `hayha-ffcs` isn't found. Update with the same command.
 
-If `@latest` still gives you an old version (the Go module proxy caches it for a while), install the release tag directly, e.g. `@v1.4.0`, or add `GOPROXY=direct`.
+If `@latest` still gives you an old version (the Go module proxy caches it for a while), install the release tag directly, e.g. `@v1.4.1`, or add `GOPROXY=direct`.
 
 ## Build from source
 
@@ -48,9 +48,52 @@ CGO_ENABLED=0 go build -o hayha-ffcs .
 
 Credentials: `VTOP_USER` / `VTOP_PASS` env vars, or the login screen. With both set, it logs in by itself.
 
-**Saved login:** on the login screen, `ctrl+s` ticks "remember login". After a successful login, your username and password are saved to `~/.vtop-sniper.json` (file mode 0600, readable only by you, **not encrypted**). From then on the tool logs in by itself at start, solving the captcha too. `ctrl+f` forgets the saved password.
+**Saved login:** on the login screen, `ctrl+s` ticks "remember me". After a successful login, your username and password are saved to `~/.vtop-sniper.json` (file mode 0600, readable only by you, **not encrypted**). From then on the tool logs in by itself at start, solving the captcha too. Settings → forget the saved login removes it. Leave the captcha box empty and the app reads the captcha itself.
 
 > VTOP allows one session per account. Logging in with the tool signs your browser out, and the other way round.
+
+## Using it
+
+After login the app asks **What do you want to do?** Each choice walks you through a few steps. The keys are the same everywhere:
+
+| Key | Does |
+|---|---|
+| `↑` `↓` | move |
+| `enter` | choose / continue |
+| `space` | tick a section or course |
+| `esc` | back |
+| `y` / `n` | the one confirm before anything is sent |
+
+### Get a seat in a course
+1. Pick the **category**, then the **course**. Type to search; `● you have it` marks your own courses.
+2. **Tick the sections** you'd take. The list shows slot, venue, faculty and seats, full sections included (waiting for those is the point). Each row also says:
+   - `replaces BMGT102L`: same slot as a course you have. When a seat opens, that course is dropped and this one registered. If registering fails, your course is put back.
+   - `clashes …`: it clashes with more than one of your courses, so it can't be taken.
+3. **Confirm with `y`.** A live panel shows each section's seats on every check, plus a log. The first ticked section with a seat is registered and the rest stop. For theory + lab courses, the lab of the **same teacher** is picked automatically (the portal only accepts that pair).
+
+Picking a course you already have takes you to *Change the section* for it.
+
+**Category credits complete** (e.g. you hold an HSM course): VTOP hides every other course in that category. The app offers to drop your course there for about a second, read the sections, and put it back. You can then tick a section with a seat and swap it for your course right away. If that fails, your course is re-registered.
+
+### Change the section of a course I have
+Pick the course, tick the sections you'd move to, confirm.
+- **Courses VTOP lets you modify** (soft skills, most theory-only courses): you're moved in one request when a seat opens. Nothing is dropped.
+- **Theory + lab courses** (VTOP says "delete and enroll again"): their sections are hidden while you hold them. The app offers to read them by dropping your class for about a second and putting it straight back. When sniping, each check (every 20 s, `reseat_sec`) drops your class, takes a ticked section if it has a seat (with the same teacher's lab), and otherwise puts your class back. It stops on the first check that doesn't end with you verified in a class.
+
+### Reset attendance
+Tick courses (`a` all, `t` today's classes), `enter`, then `y`. They run one at a time, so only one seat is ever open, with a timer for each:
+- **Switch away and back** (never dropped): soft skills, and theory-only courses that have a free section.
+- **Drop + re-add the same class**: theory + lab pairs, and theory-only courses with no free section.
+
+A snapshot is saved to `~/.vtop-sniper/snapshots/` first, and the run stops at the first course that doesn't come back cleanly.
+
+### My courses and timetable
+Your courses and the weekly grid.
+
+### Settings
+- **Check every** 0.5 / 1 / 2 / 3 / 5 s (default 0.5 s, ±25% random). With the request itself, that's a check about every 0.8–1.1 s. Several targets share one session, and their checks are spaced at least 0.25 s apart. Registering, swapping and dropping are never delayed.
+- **Drops**: **on by default**. Turn them off and nothing is ever dropped: theory + lab resets, swaps and section changes are skipped or alert-only.
+- Forget the saved login, view the log.
 
 ## Protocol (verified on the live AddDrop portal)
 
@@ -64,75 +107,14 @@ Read from the portal's own page scripts in a logged-in session. Nothing was subm
 | register | `processRegisterCourse`, rebuilt exactly like the page's `registerCourse()`. That includes `courseCat=undefined` and clashSlot = the *first* `#clashSlots1` + "," |
 | in-place change | `editRegisteredSlots` → `UpdateRegisteredSlots` (`newCourseDetail, oldClassId, mailOTP` taken from the page, `gCourseType, courseOption1`) |
 
-## Browse courses (read-only)
 
-Menu → **Browse courses** → a category (your own list from the portal) → a course → its sections with live seats, clash warnings, and ◀ you / ≡ same-slot markers. Press `enter` on a section to see the labs that go with it, then:
-- `a` **add** it (only when it fits your timetable; nothing is dropped)
-- `x` **swap**: drops the one clashing course (and its lab) and takes this section. It re-checks the seat first and restores the old course if the target fails. Needs `allow_drop`.
-- `w` **watch**: snipes it, with the swap course filled in when it clashes
-- `c` **cart**: adds it to the timetable preview only (Timetable → `p` to preview, `x` to clear). Courses a swap would remove are hidden, cart sections show in pink, and clashes show in red.
+## Safety
 
-**Quick-peek (completed categories).** Once a category's credits are complete (e.g. you hold an HSM course), the portal hides the sections of every other course in it. In that category's list, `tab` marks courses (up to 6) and `ctrl+p` peeks: it drops your course there, reads the marked courses' sections, and re-registers your same class through the reset path (snapshot first, then verify). Your seat is open for roughly 0.5–3 s, and it reads courses for 1.5 s at most. Afterwards `enter` on a peeked course (◌) shows what was read, with the time. Taking one of them still needs your course there dropped first. Needs drops on (`D`).
-
-## Sections & in-place modify (My Courses → `s`)
-
-For a course you hold that the portal lets you modify (e.g. soft skills):
-- every section is listed with live seats. Sections in **your current slot come first**, and anything that clashes with your timetable is labelled with the course it clashes with
-- type to filter by slot (`F2`) or by faculty/venue text
-- `enter` → `Y` switches now via the portal's own Update. It's a single atomic request, so you keep your seat until the switch succeeds. The result is verified on View/Modify.
-- `ctrl+w` watches that section and switches the moment it has a seat
-
-The portal refuses Modify for theory/lab co-requisite pairs ("delete and enroll again"), and hides their sections while you hold them. For those (needs drops on, `D`):
-- `p` reads the sections: drops your class, reads the page, re-registers the same class (seat open ~0.5–1 s, same as a reset)
-- `enter` on a section with a seat switches to it the same way: drop → take it if the seat is still there (with a lab that fits) → otherwise your own class straight back. Verified on View/Modify.
-- `ctrl+w` watches a section: each check drops yours briefly (one check every 20 s, `reseat_sec` in the config), stops on the first check that doesn't end with you verified in a class.
-
-**Full sections** are listed too (the portal shows them without a radio button; "full" in the seats column). `ctrl+w` watches one by slot + faculty and registers it when a seat opens.
-
-## Sniper
-
-No typing: in **Browse**, open a course, pick a section (and its lab) and press `w` to add it to the sniper list. In My Courses → sections, `ctrl+w` does the same. Add as many as you like, including several sections of the same course; the first one won stops the others for that course. Then go to **Sniper** and press `enter` to hunt them all on one session (`d` removes one, `c` clears the list, `x` stops).
-
-Watching is read-only: a course you don't hold can be polled while you keep everything you have. The first poll lists every section with slot, faculty and seats.
-
-- **Same slot as a course you hold**: a section clashing with exactly one held course (and its lab) swaps that course out automatically. You don't need to name it. With drops off it only alerts. Sections clashing with two different courses are skipped.
-- **Swap out** (e.g. `BCSE419L`): when the target section clashes with a course you hold, it confirms the target still has a seat *and* a compatible lab, then drops that course, registers the target, and restores the old course if the target fails. Needs `allow_drop`; without it the sniper only alerts.
-- Theory+lab courses register like the browser: select the theory (`viewCorrespondingCourse`, which lists the compatible labs), then theory+lab in one request.
-
-- **Queue**: `ctrl+a` adds the form to the queue and `ctrl+s` hunts everything queued at once, on one session. Reads interleave, while every register, swap or reset gets the session to itself, so a poll can never land between the Delete page and its confirm. If two queued swaps name the same course, the second finds it already gone and changes nothing.
-- **Categories** are read from your own main page at login (`registrationOption` radios), so names like Re-registration, Multidisciplinary Elective or baskets work. The built-in table is only a fallback.
-- **Re-registration courses**: View/Modify shows a re-registered course under its original category, but the portal lists it under "Re - Registration". The tool remembers which category lists each course, and if a course page won't load after a drop it tries the other categories (Re-registration first) until it finds it.
-- **"Already earned the required number of credits"**: once a category's credits are complete (e.g. Open Elective via soft skills), the portal shows no sections for any course in it. This check runs on VIT's server for each course. `processSearch` only repeats the list and `processViewSlots` errors (tested live), so nothing can show them until you drop the course in that category.
-
-Without a swap course it never drops anything:
-- **course you hold** → polls the Modify screen and switches in place (slot filter defaults to your current slot)
-- **course you don't hold** → polls its sections and registers with the browser-identical request. Clashing sections are skipped.
-
-Requests on one session go out one at a time. The poll floor is 250 ms. A keep-alive and an automatic re-login keep the session alive.
-
-## Attendance reset (off by default)
-
-In **My Courses**: `space` selects courses (a theory selects its lab too), `t` selects everything with a class today, `A` selects all, and `a` resets the selection (or the highlighted course). Courses run one after another, so only one seat is ever open. A live timer shows total time and how long each seat was open.
-
-**Drops on/off**: press `D` on the main menu (or the reset screen). The setting is saved. With drops off, only Modify resets and plain adds run; theory+lab resets and swaps are skipped or alert-only.
-
-There are two methods. The tool picks per course:
-- **Modify (never dropped):** soft skills (which can't be dropped) and theory-only courses with a free section. It switches to another section (same slot first, never one that clashes) and straight back to your class via the portal's Update. You hold the course throughout; the worst case is ending up in the temporary section.
-- **Drop + re-add:** theory+lab pairs (the portal refuses Modify for them) and theory-only courses with no free section.
-
-**Before any drop** the tool proves it can reach the course's page again: for a course you hold, the portal must answer "already registered" in the course's category, trying the known category, then the others with Re-registration first. If none answers, it does not drop. This is checked once per course per session, and it leaves the right category selected, so the separate category request is skipped.
-
-Sequence: drop → reload the course page (it appears once dropped) → register **your same class** with the page's exact request (30 ms retries for 8 s) → verify. A snapshot is written to `~/.vtop-sniper/snapshots/` first, and `d` does a dry run.
-
-The delete flow was verified live (2026-12-03, one course dropped and re-added to the same class):
-- **Delete** opens a confirmation. Nothing is dropped yet.
-- **Confirm** (`courseId`, `mailOTP` taken from that page) must be the very next request. Anything in between gets "Not a valid course to delete.", and nothing is dropped.
-- Results are read from `infoMessage` only.
-- On courses whose page has `courseFlag=1`, the register request needs `courseOption=RGR` (the "Regular" radio).
-
-**Form cache (fast path).** Every course page the tool loads is saved to `~/.vtop-sniper/forms/`. With a cached form, a reset sends the register request straight after the drop (drop → register), skipping the course-page reload. The cache only supplies the page's hidden fields; the class registered is always your own class from View/Modify. If the portal rejects the cached request, the reset falls back to reloading the page. The page is hidden while you hold a course, so the first reset of a course uses the slow path, and later ones are fast.
-
-It's still **off by default** (`"allow_drop": false`): you turn it on. Dropping a theory course also drops its lab, so for a theory+lab pair the reset re-registers both (theory selected first, then the same lab class).
+- **Before any drop**, the tool proves it can reach the course's page again. For a course you hold, the portal must answer "already registered" in its category; it tries the known category, then the others (Re-registration first). If none answers, nothing is dropped.
+- **Delete sequence (verified live)**: Delete opens a confirmation, and the confirm (`courseId`, `mailOTP` from that page) must be the very next request. Results are read from `infoMessage` only.
+- **Re-adds** retry every 30 ms for up to 8 s, into **your exact class** (and lab), read from View/Modify right before the drop.
+- **Every result is verified** against View/Modify, and a snapshot is written first.
+- **Form cache**: the hidden fields of every course page loaded are saved to `~/.vtop-sniper/forms/`. A theory-only reset then registers straight after the drop, without reloading the page.
 
 ## Captcha
 

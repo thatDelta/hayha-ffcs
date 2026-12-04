@@ -393,7 +393,7 @@ func ResetCourse(c *Client, held Course, registered []Course, allowDrop, dry boo
 	return DropOp{Held: held, Registered: registered, AllowDrop: allowDrop, DryRun: dry}.Run(c, emit)
 }
 
-var errDropsOff = errors.New("drops are off (press D on the main menu to turn them on)")
+var errDropsOff = errors.New("drops are off (Settings → Drops)")
 
 // ResetBatch resets courses one after another — only one seat is ever
 // exposed at a time — re-reading View/Modify before each. Theory+lab pairs

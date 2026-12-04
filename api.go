@@ -33,6 +33,8 @@ type Client struct {
 	mu       sync.Mutex // one in-flight request per session
 	authMu   sync.Mutex // one login at a time
 	lastReq  time.Time
+	pollMu   sync.Mutex // spaces sniper poll reads (pace.go)
+	lastPoll time.Time
 	loggedIn bool
 
 	user, pass  string

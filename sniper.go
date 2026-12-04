@@ -135,6 +135,7 @@ func (s *Sniper) loopModify(h Course) {
 			return
 		default:
 		}
+		s.c.pollTurn()
 		t0 := time.Now()
 		var m *ModifyPage
 		var err error
@@ -144,7 +145,7 @@ func (s *Sniper) loopModify(h Course) {
 				// theory/lab pairs etc.: the only way to another section of
 				// the same course is drop → look → take it or put yours back
 				if !s.cfg.AllowDrop {
-					s.finish(false, "portal won't modify %s (%s). Switching sections of it needs a drop: press D on the menu to turn drops on, then snipe again", h.CourseCode, firstNonEmpty(m.Info, "no options"))
+					s.finish(false, "portal won't modify %s (%s). Switching sections of it needs a drop, and drops are off (Settings → Drops)", h.CourseCode, firstNonEmpty(m.Info, "no options"))
 					return
 				}
 				s.loopReseat(h, firstNonEmpty(m.Info, "no modify options"))
@@ -185,11 +186,16 @@ func (s *Sniper) loopModify(h Course) {
 				return
 			}
 		}
-		if best == nil {
-			if polls%20 == 1 {
-				s.emit("info", "poll #%d: nothing better free yet (%s)", polls, time.Since(t0).Round(time.Millisecond))
+		var watched []Section
+		for _, o := range cands {
+			if bareClassID(o.ClassID) != bareClassID(m.OldClassID) && (s.t.ClassID == "" || bareClassID(o.ClassID) == bareClassID(s.t.ClassID) || o.Full) {
+				watched = append(watched, Section{ClassID: o.ClassID, Slot: o.Slot, Venue: o.Venue, Faculty: o.Faculty, Seats: o.Seats, Full: o.Full})
 			}
-			if !s.wait(poll - time.Since(t0)) {
+		}
+		next := s.pace(poll, t0)
+		s.status(polls, time.Since(t0), s.seatSummary(watched), best != nil, next)
+		if best == nil {
+			if !s.wait(next) {
 				s.finish(false, "stopped")
 				return
 			}
@@ -237,6 +243,7 @@ func (s *Sniper) loopAdd() {
 			return
 		default:
 		}
+		s.c.pollTurn()
 		t0 := time.Now()
 		var p *CoursePage
 		var err error
@@ -316,11 +323,16 @@ func (s *Sniper) loopAdd() {
 				s.emit("info", "swap mode: %s is dropped only once a seat (and a compatible lab) is confirmed", out.CourseCode)
 			}
 		}
-		if hit == nil {
-			if polls%20 == 1 {
-				s.emit("info", "poll #%d: no free matching seat (%s)", polls, time.Since(t0).Round(time.Millisecond))
+		var watched []Section
+		for _, sec := range cands {
+			if (s.t.ClassID == "" || bareClassID(sec.ClassID) == bareClassID(s.t.ClassID) || sec.Full) && s.facultyOK(sec.Faculty, sec.Venue) {
+				watched = append(watched, sec)
 			}
-			if !s.wait(poll - time.Since(t0)) {
+		}
+		next := s.pace(poll, t0)
+		s.status(polls, time.Since(t0), s.seatSummary(watched), hit != nil, next)
+		if hit == nil {
+			if !s.wait(next) {
 				s.finish(false, "stopped")
 				return
 			}
@@ -346,7 +358,7 @@ func (s *Sniper) loopAdd() {
 			if !s.cfg.AllowDrop {
 				if !alerted[hit.ClassID] {
 					alerted[hit.ClassID] = true
-					s.emit("ok", "SEAT: %s %s %s — %d free. Swapping out %s needs allow_drop; watching only", hit.Slot, hit.Venue, hit.Faculty, hit.Seats, out.CourseCode)
+					s.emit("ok", "SEAT: %s %s %s — %d free. Taking it means dropping %s, and drops are off (Settings → Drops): watching only", hit.Slot, hit.Venue, hit.Faculty, hit.Seats, out.CourseCode)
 				}
 				s.wait(poll)
 				continue

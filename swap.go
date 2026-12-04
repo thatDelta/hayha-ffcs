@@ -26,7 +26,7 @@ var ErrNoSeat = errors.New("seat gone before the swap — nothing changed")
 
 func (op SwapOp) Run(c *Client, emit func(OpStep)) error {
 	if !op.AllowDrop {
-		err := errors.New(`swapping drops a course: set "allow_drop": true in ~/.vtop-sniper.json to enable`)
+		err := errors.New("swapping drops a course, and drops are off (Settings → Drops)")
 		emit(OpStep{Step: "preflight", Status: "failed", Detail: err.Error()})
 		return err
 	}
@@ -59,7 +59,7 @@ func (op SwapOp) Run(c *Client, emit func(OpStep)) error {
 		if t := s.FindClass(op.Theory.ClassID); t != nil {
 			th = *t
 		}
-		lab = pickLab(s, "", op.LabPref, op.LabOK)
+		lab = pickLabFor(s, th, "", op.LabPref, op.LabOK)
 	}
 	if (th.SeatsKnown && th.Seats <= 0) || (op.Target.needsLab() && lab == nil) {
 		emit(OpStep{Step: "check", Status: "failed", Detail: ErrNoSeat.Error(), Took: time.Since(t0)})

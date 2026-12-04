@@ -95,11 +95,33 @@ func (c *Client) registerSection(p *CoursePage, theory Section, labClass, labPre
 	if th == nil {
 		th = &theory
 	}
-	lab := pickLab(sel, labClass, labPref, labOK)
+	lab := pickLabFor(sel, *th, labClass, labPref, labOK)
 	if lab == nil {
 		return RegisterResult{Msg: "no compatible lab with a free seat"}, nil, nil
 	}
 	url := firstNonEmpty(sel.RegisterURL, p.RegisterURL)
 	res, err := c.RegisterForm(url, sel.RegisterForm(*th, lab))
 	return res, lab, err
+}
+
+// teacherOf: "JOHN DOE - 52299" / "JOHN DOE" -> "JOHN DOE".
+func teacherOf(fac string) string {
+	if i := strings.Index(fac, " - "); i >= 0 {
+		fac = fac[:i]
+	}
+	return strings.ToUpper(strings.TrimSpace(fac))
+}
+
+// pickLabFor picks the lab for theory: the portal accepts the lab taught by
+// the theory's own teacher, so a free lab of that teacher comes first; any
+// other compatible lab only if the page lists none of theirs.
+func pickLabFor(p *CoursePage, theory Section, wantClass, slotPref string, ok func(Section) bool) *Section {
+	if wantClass == "" && theory.Faculty != "" {
+		t := teacherOf(theory.Faculty)
+		same := func(l Section) bool { return teacherOf(l.Faculty) == t && (ok == nil || ok(l)) }
+		if l := pickLab(p, "", slotPref, same); l != nil {
+			return l
+		}
+	}
+	return pickLab(p, wantClass, slotPref, ok)
 }

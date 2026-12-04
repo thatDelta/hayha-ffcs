@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func heldList(t *testing.T, c *Client) []Course {
@@ -59,13 +60,21 @@ func TestSniperAutoSwapNeedsDrops(t *testing.T) {
 	addSection(t, "BECE201L", "CH2026279907001", fakeCourse{"BECE201L", "TH", "E2+TE2", "AB2-101", "PROF NEW", "E2/L39/L56/L52/TE2"})
 	fp.seats["CH2026279907001"] = 2
 	login(t, c)
+	cfg.AllowDrop = false
 	s := newSniper(c, cfg, SnipeTarget{CourseCode: "BECE201L"}, heldList(t, c))
 	s.Start()
 	alerted := false
-	for ev := range s.Events {
-		if strings.Contains(ev.Msg, "needs allow_drop") {
-			alerted = true
-			break
+	deadline := time.After(10 * time.Second)
+wait:
+	for {
+		select {
+		case ev := <-s.Events:
+			if strings.Contains(ev.Msg, "drops are off") {
+				alerted = true
+				break wait
+			}
+		case <-deadline:
+			break wait
 		}
 	}
 	s.Stop()

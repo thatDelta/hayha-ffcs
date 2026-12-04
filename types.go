@@ -107,7 +107,8 @@ type Config struct {
 	KeepAliveSec int           `json:"keepalive_sec"`
 	Endpoints    Endpoints     `json:"endpoints"`
 	Targets      []SnipeTarget `json:"targets,omitempty"`
-	AllowDrop    bool          `json:"allow_drop"`           // attendance reset; off until the delete flow is confirmed
+	AllowDrop    bool          `json:"allow_drop"`           // derived: !DropsOff (drops are on by default)
+	DropsOff     bool          `json:"drops_off,omitempty"`  // Settings: never drop anything
 	ReseatSec    int           `json:"reseat_sec,omitempty"` // sniper on a held course the portal won't Modify: seconds between drop-and-look attempts (default 20)
 }
 
@@ -115,6 +116,7 @@ type SniperEvent struct {
 	At      time.Time
 	Msg     string
 	Level   string // info, warn, err, ok
+	Key     string // status lines: which target the live line belongs to
 	Done    bool   // sniper finished (success or gave up)
 	Success bool
 }
