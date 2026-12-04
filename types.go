@@ -107,7 +107,7 @@ type Config struct {
 	KeepAliveSec int           `json:"keepalive_sec"`
 	Endpoints    Endpoints     `json:"endpoints"`
 	Targets      []SnipeTarget `json:"targets,omitempty"`
-	AllowDrop    bool          `json:"allow_drop"` // attendance reset; off until the delete flow is confirmed
+	AllowDrop    bool          `json:"allow_drop"`           // attendance reset; off until the delete flow is confirmed
 	ReseatSec    int           `json:"reseat_sec,omitempty"` // sniper on a held course the portal won't Modify: seconds between drop-and-look attempts (default 20)
 }
 
