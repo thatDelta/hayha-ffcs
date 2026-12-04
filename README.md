@@ -26,13 +26,21 @@ hayha-ffcs
 
 The binary goes to `$(go env GOPATH)/bin`; add that to your PATH if `hayha-ffcs` isn't found. Update with the same command.
 
-If `@latest` still gives you an old version (the Go module proxy caches it for a while), install the release tag directly, e.g. `@v1.4.1`, or add `GOPROXY=direct`.
+If `@latest` still gives you an old version (the Go module proxy caches it for a while), install the release tag directly, e.g. `@v1.4.2`, or add `GOPROXY=direct`.
 
 ## Build from source
 
 ```bash
 CGO_ENABLED=0 go build -o hayha-ffcs .
+CGO_ENABLED=0 go test ./...
 ```
+
+| Folder | What's in it |
+|---|---|
+| `main.go` | entry point (two lines) |
+| `internal/vtop` | the portal client: login, categories, course pages, register, drop, sniper, resets, safety checks, and the fake-portal tests |
+| `internal/tui` | the guided terminal UI |
+| `internal/captcha` | the built-in captcha solver and its labelled samples |
 
 ## Run
 
@@ -59,8 +67,8 @@ After login the app asks **What do you want to do?** Each choice walks you throu
 | Key | Does |
 |---|---|
 | `↑` `↓` | move |
-| `enter` | choose / continue |
-| `space` | tick a section or course |
+| `enter` | choose; on a section: preview it in your timetable |
+| `space` | tick more sections, or courses to reset |
 | `esc` | back |
 | `y` / `n` | the one confirm before anything is sent |
 
@@ -69,16 +77,17 @@ After login the app asks **What do you want to do?** Each choice walks you throu
 2. **Tick the sections** you'd take. The list shows slot, venue, faculty and seats, full sections included (waiting for those is the point). Each row also says:
    - `replaces BMGT102L`: same slot as a course you have. When a seat opens, that course is dropped and this one registered. If registering fails, your course is put back.
    - `clashes …`: it clashes with more than one of your courses, so it can't be taken.
-3. **Confirm with `y`.** A live panel shows each section's seats on every check, plus a log. The first ticked section with a seat is registered and the rest stop. For theory + lab courses, the lab of the **same teacher** is picked automatically (the portal only accepts that pair).
+3. **`enter` on a section previews it**: your timetable with that theory and its lab in place, the lab choices (↑↓), and what it replaces. It's a simulation and nothing is sent: `esc` keeps everything as it is, `y` goes for it (together with anything you ticked with `space`).
+4. **Confirm with `y`.** A live panel shows each section's seats on every check, plus a log. The first ticked section with a seat is registered and the rest stop. For theory + lab courses, the lab of the **same teacher** is picked automatically (the portal only accepts that pair).
 
 Picking a course you already have takes you to *Change the section* for it.
 
 **Category credits complete** (e.g. you hold an HSM course): VTOP hides every other course in that category. The app offers to drop your course there for about a second, read the sections, and put it back. You can then tick a section with a seat and swap it for your course right away. If that fails, your course is re-registered.
 
 ### Change the section of a course I have
-Pick the course, tick the sections you'd move to, confirm.
+Pick the course, then `enter` on a section to preview it in your timetable (nothing is sent), `y` to go for it, and `y` again to start.
 - **Courses VTOP lets you modify** (soft skills, most theory-only courses): you're moved in one request when a seat opens. Nothing is dropped.
-- **Theory + lab courses** (VTOP says "delete and enroll again"): their sections are hidden while you hold them. The app offers to read them by dropping your class for about a second and putting it straight back. When sniping, each check (every 20 s, `reseat_sec`) drops your class, takes a ticked section if it has a seat (with the same teacher's lab), and otherwise puts your class back. It stops on the first check that doesn't end with you verified in a class.
+- **Theory + lab courses** (VTOP says "delete and enroll again"): their sections are hidden while you hold them. The app offers to read them, labs included, by dropping your class for 1–2 seconds and putting your same class straight back. After that, the preview shows each section with its lab in your timetable before you decide, and nothing more is dropped until you start. When sniping, each check (every 20 s, `reseat_sec`) drops your class, takes a ticked section if it has a seat (with the same teacher's lab), and otherwise puts your class back. It stops on the first check that doesn't end with you verified in a class.
 
 ### Reset attendance
 Tick courses (`a` all, `t` today's classes), `enter`, then `y`. They run one at a time, so only one seat is ever open, with a timer for each:
