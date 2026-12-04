@@ -191,19 +191,17 @@ func (op DropOp) Run(c *Client, emit func(OpStep)) error {
 // nothing was sent past the point of no return.
 func dropCourse(c *Client, th Course, emit func(OpStep)) (bool, error) {
 	tp := time.Now()
-	if cat := c.categoryOf(th.CourseID); cat != "" {
-		// the category that actually lists it (e.g. Re-registration)
-		if err := c.PrimeCode(cat); err != nil {
-			emit(OpStep{Step: "category", Status: "failed", Detail: err.Error() + " — nothing was changed"})
-			return false, err
-		}
-	} else if th.CourseCat != "" {
-		if err := c.PrimeCategory(th.CourseCat); errors.Is(err, errUnknownCategory) {
-			emit(OpStep{Step: "category", Status: "warn", Detail: err.Error() + " — continuing without selecting it"})
-		} else if err != nil {
-			emit(OpStep{Step: "category", Status: "failed", Detail: err.Error() + " — nothing was changed"})
-			return false, err
-		}
+	// Safety: never drop a course unless its page can be found again for
+	// the re-add. Proven once per session (probe), and the probe leaves the
+	// right category selected.
+	if err := probeRoute(c, th, emit); err != nil {
+		return false, err
+	}
+	fast := false
+	if cat := c.categoryOf(th.CourseID); cat != "" && c.currentCategory() == cat {
+		fast = true // already selected: skip the category request
+	} else if err := selectCourseCategory(c, th, emit); err != nil {
+		return false, err
 	}
 	now, _, err := c.RegisteredCourses()
 	if err != nil {
@@ -216,6 +214,19 @@ func dropCourse(c *Client, th Course, emit func(OpStep)) (bool, error) {
 		return false, errors.New(th.CourseCode + " not held")
 	}
 	conf, err := c.DropInit(th.CourseID)
+	if err != nil && fast {
+		// the portal may want the category picked right before View/Modify:
+		// redo the exact browser sequence (still before any drop)
+		emit(OpStep{Step: "open delete", Status: "warn", Detail: err.Error() + " — retrying with the full sequence", Took: time.Since(tp)})
+		if err = selectCourseCategory(c, th, emit); err != nil {
+			return false, err
+		}
+		if now, _, err = c.RegisteredCourses(); err != nil || !holds(now, th.CourseCode) {
+			emit(OpStep{Step: "open delete", Status: "failed", Detail: "View/Modify re-check failed — nothing was changed"})
+			return false, errors.New("view/modify re-check failed")
+		}
+		conf, err = c.DropInit(th.CourseID)
+	}
 	if err != nil {
 		emit(OpStep{Step: "open delete", Status: "failed", Detail: err.Error() + " — nothing was changed", Took: time.Since(tp)})
 		return false, err

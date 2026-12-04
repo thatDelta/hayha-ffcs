@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"net/url"
 	"strconv"
 	"strings"
@@ -33,6 +34,7 @@ type ModOption struct {
 	Faculty string
 	Seats   int
 	Clash   string
+	Full    bool // listed without a radio: no seat, watch-only
 }
 
 type ModifyPage struct {
@@ -46,7 +48,14 @@ type ModifyPage struct {
 	LabRequired bool        // #labSlotVal == 1
 }
 
-func (m *ModifyPage) Allowed() bool { return len(m.Options) > 0 && m.OldClassID != "" }
+func (m *ModifyPage) Allowed() bool {
+	for _, o := range m.Options {
+		if o.ClassID != "" {
+			return m.OldClassID != ""
+		}
+	}
+	return false
+}
 
 func parseModifyPage(body, param string) *ModifyPage {
 	m := &ModifyPage{Param: param, Info: infoMessage(body)}
@@ -76,6 +85,16 @@ func parseModifyPage(body, param string) *ModifyPage {
 		}
 		return true
 	})
+	if len(m.Options) > 0 { // a real Modify page: also list full rows shown without a radio
+		for _, r := range radiolessRows(doc, facultyByRow(doc), "courseOption", "courseOption3") {
+			o := ModOption{Slot: r.slot, Venue: r.venue, Faculty: r.faculty, Full: true}
+			if isLabSlot(r.slot) {
+				m.LabOptions = append(m.LabOptions, o)
+			} else {
+				m.Options = append(m.Options, o)
+			}
+		}
+	}
 	return m
 }
 
@@ -192,16 +211,17 @@ func (c *Client) UpdateSlot(course Course, m *ModifyPage, opt ModOption, lab *Mo
 
 // SortModOptions: options in preferSlot first, then most seats.
 func SortModOptions(opts []ModOption, preferSlot string) []ModOption {
-	secs := make([]Section, len(opts))
-	idx := map[string]ModOption{}
-	for i, o := range opts {
-		secs[i] = Section{ClassID: o.ClassID, Slot: o.Slot, Seats: o.Seats}
-		idx[o.ClassID] = o
-	}
-	var out []ModOption
-	for _, s := range SortSections(secs, preferSlot) {
-		out = append(out, idx[s.ClassID])
-	}
+	// sorted in place (not keyed by class id: full rows have none)
+	out := append([]ModOption(nil), opts...)
+	pref := strings.Join(splitSlot(preferSlot), "+")
+	sort.SliceStable(out, func(i, j int) bool {
+		pi := pref != "" && strings.Join(splitSlot(out[i].Slot), "+") == pref
+		pj := pref != "" && strings.Join(splitSlot(out[j].Slot), "+") == pref
+		if pi != pj {
+			return pi
+		}
+		return out[i].Seats > out[j].Seats
+	})
 	return out
 }
 

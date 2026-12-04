@@ -55,6 +55,7 @@ type Client struct {
 	curCat  string
 	curPage string // course whose page the portal has open (for viewCorrespondingCourse)
 	catOf   map[string]string
+	routeOK map[string]string // courseId -> category its page was loaded in this session
 }
 
 func newClient(ep Endpoints, logf func(string, ...any)) *Client {
@@ -471,8 +472,9 @@ func (c *Client) coursePageLocked(courseID string) (*CoursePage, error) {
 		return nil, err
 	}
 	p := parseCoursePage(body)
-	if len(p.Theory) == 0 {
+	if !p.hasClasses() {
 		if p.AlreadyRegistered() {
+			c.markRoute(courseID)
 			return p, ErrSectionsHidden
 		}
 		if p.Info != "" {
@@ -481,6 +483,7 @@ func (c *Client) coursePageLocked(courseID string) (*CoursePage, error) {
 		return p, errors.New("no sections on course page (wrong courseId?)")
 	}
 	c.curPage = courseID
+	c.markRoute(courseID)
 	c.saveForm(courseID, p)
 	return p, nil
 }

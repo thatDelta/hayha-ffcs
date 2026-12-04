@@ -43,6 +43,7 @@ type fakePortal struct {
 	outOfOrder  int               // theory selects sent out of sequence
 	rrOnly      map[string]bool   // course page only loads with "RR" selected
 	creditsBy   map[string]string // course code -> held code whose credits block its page
+	noPage      map[string]bool   // course page never loads (wrong route)
 }
 
 type fakeCourse struct{ code, typ, slot, venue, fac, clash string }
@@ -95,7 +96,7 @@ func (fp *fakePortal) loginPage(sess, msg string) string {
 func (fp *fakePortal) modifySlotsPage() string {
 	var b strings.Builder
 	b.WriteString(`<table><tr><th>Course Details</th><th>Credit</th><th>Course Category</th><th>Course Option</th><th>Class Detail</th><th>Slot</th><th>Faculty</th><th>Status</th><th>Modify</th><th>Delete</th></tr>`)
-	for _, code := range []string{"BCSE307L", "BCSE307P", "BMGT102L", "BSTS302P", "BCSE303L"} {
+	for _, code := range []string{"BCSE307L", "BCSE307P", "BMGT102L", "BSTS302P", "BCSE303L", "BECE201L"} {
 		id, ok := fp.held[code]
 		if !ok {
 			continue
@@ -259,6 +260,10 @@ func (fp *fakePortal) serveApp(w http.ResponseWriter, r *http.Request, path stri
 				fmt.Fprint(w, `<script>var info = null; var infoMessage = "You are not permitted to register since you have already earned the required number of credits."; var showFlag = 1;</script>`)
 				return
 			}
+		}
+		if fp.noPage[code] {
+			fmt.Fprint(w, `<html><body>no sections</body></html>`)
+			return
 		}
 		if fp.rrOnly[code] && fp.primed != "RR" {
 			fmt.Fprint(w, `<html><body>no sections</body></html>`)

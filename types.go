@@ -43,6 +43,7 @@ type Section struct {
 	SeatsKnown bool // false when the row didn't expose a seat count
 	ClashSlot  string
 	Attrs      map[string]string // every data-* / value attribute on the radio
+	Full       bool              // listed without a radio (no seat): watch-only, no class id
 }
 
 // SnipeTarget describes what the sniper hunts for.
@@ -107,6 +108,7 @@ type Config struct {
 	Endpoints    Endpoints     `json:"endpoints"`
 	Targets      []SnipeTarget `json:"targets,omitempty"`
 	AllowDrop    bool          `json:"allow_drop"` // attendance reset; off until the delete flow is confirmed
+	ReseatSec    int           `json:"reseat_sec,omitempty"` // sniper on a held course the portal won't Modify: seconds between drop-and-look attempts (default 20)
 }
 
 type SniperEvent struct {

@@ -105,6 +105,15 @@ func parseCoursePage(body string) *CoursePage {
 	})
 	// per-row clash strings (for display/clash checks), matched by row order
 	attachRowClash(doc, p)
+	// sections listed without a radio (full): shown, watchable by slot/faculty
+	for _, r := range radiolessRows(doc, facs, "classnbr1", "classnbr2") {
+		s := Section{Slot: r.slot, Venue: r.venue, Faculty: r.faculty, SeatsKnown: true, Full: true}
+		if isLabSlot(r.slot) {
+			p.Labs = append(p.Labs, s)
+		} else {
+			p.Theory = append(p.Theory, s)
+		}
+	}
 	return p
 }
 
@@ -139,6 +148,16 @@ func sectionFromRadio(n *html.Node, facs map[*html.Node]string) Section {
 				}
 			}
 			row := strings.Join(cells, " | ")
+			// this row's own clash string (full rows carry one too, so
+			// matching by position would shift them)
+			walk(tr, func(x *html.Node) bool {
+				if x.Type == html.ElementNode && x.Data == "input" && s.ClashSlot == "" {
+					if id := attr(x, "id"); id == "clashSlots1" || id == "clashSlots2" {
+						s.ClashSlot = attr(x, "value")
+					}
+				}
+				return true
+			})
 			s.Slot = findSlot(row)
 			s.Venue = reVenue.FindString(row)
 			// the column headed "Faculty" when there is one; otherwise the
@@ -175,13 +194,14 @@ func attachRowClash(doc *html.Node, p *CoursePage) {
 		}
 		return true
 	})
+	// fallback by order, only for sections whose row had none
 	for i := range p.Theory {
-		if i < len(c1) {
+		if i < len(c1) && p.Theory[i].ClashSlot == "" && !p.Theory[i].Full {
 			p.Theory[i].ClashSlot = c1[i]
 		}
 	}
 	for i := range p.Labs {
-		if i < len(c2) {
+		if i < len(c2) && p.Labs[i].ClashSlot == "" && !p.Labs[i].Full {
 			p.Labs[i].ClashSlot = c2[i]
 		}
 	}
@@ -286,6 +306,9 @@ func bareClassID(id string) string {
 // FindClass returns the theory section whose class id matches (prefix-agnostic).
 func (p *CoursePage) FindClass(classID string) *Section {
 	want := bareClassID(classID)
+	if want == "" {
+		return nil
+	}
 	for i := range p.Theory {
 		if bareClassID(p.Theory[i].ClassID) == want {
 			return &p.Theory[i]
@@ -335,4 +358,19 @@ func FilterSections(secs []Section, filter string) []Section {
 		}
 	}
 	return out
+}
+
+// hasClasses: at least one section with a radio. Full rows alone (no class
+// ids) still mean the page's sections were shown; an "already registered"
+// page has neither.
+func (p *CoursePage) hasClasses() bool {
+	if p.AlreadyRegistered() {
+		for _, s := range p.Theory {
+			if s.ClassID != "" {
+				return true
+			}
+		}
+		return false
+	}
+	return len(p.Theory) > 0
 }

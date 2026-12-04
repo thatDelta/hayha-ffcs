@@ -149,6 +149,8 @@ type model struct {
 	secConfirm bool
 	secErr     string
 	secMsg     string
+	secAsk     string   // "peek" / "reseat": waiting for Y (held course the portal won't Modify)
+	secSteps   []string // last reseat run
 
 	// sections: chosen theory (course page, not held) and its labs
 	secBack   screen
@@ -294,6 +296,12 @@ func sectionsCmd(c *Client, course Course, held bool, demo bool) tea.Cmd {
 		}
 		if held {
 			mod, err := c.ModifyPage(course)
+			if err != nil && mod != nil { // Modify refused: show the last read of its sections, if any
+				if r, ok := lastPeek(course.CourseID); ok {
+					return sectionsMsg{course: course, held: true, page: r.Page, peekedAt: r.At}
+				}
+				mod = nil
+			}
 			return sectionsMsg{course: course, held: true, mod: mod, err: err}
 		}
 		id := firstNonEmpty(course.CourseID, defaultCourseID(course.CourseCode))
@@ -436,7 +444,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.busy = ""
 		m.secMod, m.secPage, m.secErr = msg.mod, msg.page, ""
 		if !msg.peekedAt.IsZero() {
-			m.secErr = fmt.Sprintf("Read by quick-peek at %s — seats may have changed since. Taking one of these needs the category's credits freed first (drop your course there), so add/swap from here will be refused by the portal.", msg.peekedAt.Format("15:04:05"))
+			// a note, not an error: the sections read are still listed
+			if msg.held {
+				m.secMsg = warnStyle.Render(fmt.Sprintf("Read at %s while your class was dropped — seats may have changed. p reads again; enter switches (drop → take it or put yours back).", msg.peekedAt.Format("15:04:05")))
+			} else {
+				m.secMsg = warnStyle.Render(fmt.Sprintf("Read by quick-peek at %s — seats may have changed since. Taking one of these needs the category's credits freed first (drop your course there), so add/swap from here will be refused by the portal.", msg.peekedAt.Format("15:04:05")))
+			}
 		}
 		if msg.err != nil {
 			m.secErr = msg.err.Error()
@@ -517,6 +530,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.secSel, m.secLabCur = msg.page, 0
 		return m, nil
+
+	case reseatMsg:
+		return m.onReseat(msg)
 
 	case peekMsg:
 		m.busy = ""
@@ -772,6 +788,9 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m.keyPicked(key)
 		}
 		opts := m.visibleOptions()
+		if mm, cmd, ok := m.keyReseat(key, opts); ok {
+			return mm, cmd
+		}
 		if m.secConfirm {
 			if key == "Y" && m.secCur < len(opts) && m.secMod != nil {
 				m.busy = "switching (in place)…"
@@ -802,6 +821,10 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, sectionsCmd(m.client, m.secCourse, m.secHeld, m.demo)
 		case "enter":
 			if m.secPage != nil && m.secCur < len(opts) {
+				if opts[m.secCur].Full {
+					m.secMsg = warnStyle.Render("full — ctrl+w watches it and grabs it when a seat opens")
+					return m, nil
+				}
 				if th := m.secPage.FindClass(opts[m.secCur].ClassID); th != nil {
 					m.secTheory, m.secSel, m.secLabCur, m.secMsg, m.secAction = th.ClassID, nil, 0, "", ""
 					if m.secPage.needsLab() && !m.demo {
@@ -824,8 +847,12 @@ func (m model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "ctrl+w":
 			if m.secCur < len(opts) {
 				o := opts[m.secCur]
-				m.queueTarget(SnipeTarget{CourseCode: m.secCourse.CourseCode, CourseID: m.secCourse.CourseID, SlotPref: o.Slot, ClassID: o.ClassID,
-					Label: o.Slot + " · " + o.Venue + " · " + o.Faculty})
+				t := SnipeTarget{CourseCode: m.secCourse.CourseCode, CourseID: m.secCourse.CourseID, SlotPref: o.Slot, ClassID: o.ClassID,
+					Label: o.Slot + " · " + o.Venue + " · " + o.Faculty}
+				if o.ClassID == "" { // full row listed without a class id: match by slot + faculty
+					t.FacultyPref = o.Faculty
+				}
+				m.queueTarget(t)
 				m.secMsg = successStyle.Render(fmt.Sprintf("⌖ added to the sniper list (%d) — Sniper → enter starts them all", len(m.queue)))
 			}
 			return m, nil
@@ -978,6 +1005,7 @@ func (m model) openSections(c Course, held bool) (tea.Model, tea.Cmd) {
 	m.screen = screenSections
 	m.secCourse, m.secHeld = c, held
 	m.secMod, m.secPage, m.secErr, m.secMsg, m.secConfirm, m.secCur = nil, nil, "", "", false, 0
+	m.secAsk, m.secSteps = "", nil
 	m.secTheory, m.secSel, m.secAction = "", nil, ""
 	m.secFilter.SetValue("")
 	m.secFilter.Focus()
@@ -993,7 +1021,7 @@ func (m model) visibleOptions() []ModOption {
 		opts = m.secMod.Options
 	case m.secPage != nil:
 		for _, s := range m.secPage.Theory {
-			opts = append(opts, ModOption{ClassID: s.ClassID, Slot: s.Slot, Venue: s.Venue, Faculty: s.Faculty, Seats: s.Seats, Clash: s.ClashSlot})
+			opts = append(opts, ModOption{ClassID: s.ClassID, Slot: s.Slot, Venue: s.Venue, Faculty: s.Faculty, Seats: s.Seats, Clash: s.ClashSlot, Full: s.Full})
 		}
 	}
 	f := strings.TrimSpace(m.secFilter.Value())
@@ -1418,6 +1446,9 @@ func (m model) viewSections() string {
 	mode := "read-only view of the course page — nothing changes until you confirm an action"
 	if m.secHeld {
 		mode = "in-place Modify — you keep your seat until the switch succeeds"
+		if m.reseatable() {
+			mode = "the portal won't Modify this course: reading or switching sections drops your class briefly (it's re-registered unless the switch succeeds)"
+		}
 	}
 	b.WriteString(header("Sections · "+c.CourseCode+" "+trunc(c.CourseTitle, 30), ""))
 	b.WriteString(dimStyle.Render(mode) + "\n")
@@ -1431,16 +1462,21 @@ func (m model) viewSections() string {
 	b.WriteString(headerStyle.Render("filter ") + m.secFilter.View() + dimStyle.Render("  (slot like F2, or faculty/venue text)") + "\n\n")
 	if m.secErr != "" {
 		b.WriteString(warnStyle.Render(m.secErr) + "\n")
-		if m.secHeld && coreqPartner(c.CourseCode, m.courses) != nil {
-			b.WriteString(dimStyle.Render("theory/lab pairs can only be changed by delete + re-enrol; use the Sniper or Attendance Reset") + "\n")
+		hint := "esc back  ctrl+r reload"
+		if m.reseatable() {
+			b.WriteString(dimStyle.Render("Its sections are hidden while you hold it. p reads them: drops your class, reads the page, re-registers the same class.") + "\n")
+			b.WriteString(m.secMsg + "\n" + m.reseatHelp())
+			hint = "p read sections (drops briefly)  " + hint
 		}
-		b.WriteString("\n" + dimStyle.Render("esc back  ctrl+r reload"))
+		b.WriteString("\n" + dimStyle.Render(hint))
 		return b.String()
 	}
 	opts := m.visibleOptions()
 	cur := ""
 	if m.secMod != nil {
 		cur = bareClassID(m.secMod.OldClassID)
+	} else if m.reseatable() {
+		cur = m.ownClass()
 	}
 	b.WriteString(headerStyle.Render(fmt.Sprintf("  %-10s %-9s %-24s %5s", "SLOT", "VENUE", "FACULTY", "SEATS")) + "\n")
 	n := m.height - 14
@@ -1467,7 +1503,11 @@ func (m model) viewSections() string {
 		if len(fac) > 24 {
 			fac = fac[:23] + "…"
 		}
-		line := fmt.Sprintf("  %-10s %-9s %-24s %5d%s", o.Slot, o.Venue, fac, o.Seats, tag)
+		seats := fmt.Sprintf("%5d", o.Seats)
+		if o.Full {
+			seats = " full"
+		}
+		line := fmt.Sprintf("  %-10s %-9s %-24s %s%s", o.Slot, o.Venue, fac, seats, tag)
 		switch {
 		case i == m.secCur:
 			line = selStyle.Render(line)
@@ -1490,8 +1530,13 @@ func (m model) viewSections() string {
 		b.WriteString(errStyle.Render(fmt.Sprintf("Switch %s to %s %s (%s)? Press Y to confirm, any other key cancels.", c.CourseCode, o.Slot, o.Venue, o.Faculty)))
 		return b.String()
 	}
+	if m.reseatable() {
+		b.WriteString(m.reseatHelp())
+	}
 	help := "type filter  ctrl+w add-to-sniper  ctrl+r reload  esc back"
 	switch {
+	case m.reseatable():
+		help = "enter switch (drop → take it or put yours back)  p read again  " + help
 	case m.secMod != nil:
 		help = "enter switch-now  " + help
 	case m.secPage != nil:

@@ -535,7 +535,7 @@ func trunc(s string, n int) string {
 // queueTarget adds t to the sniper list (same section twice is ignored).
 func (m *model) queueTarget(t SnipeTarget) {
 	for _, q := range m.queue {
-		if q.CourseCode == t.CourseCode && bareClassID(q.ClassID) == bareClassID(t.ClassID) && bareClassID(q.LabClassID) == bareClassID(t.LabClassID) {
+		if q.CourseCode == t.CourseCode && bareClassID(q.ClassID) == bareClassID(t.ClassID) && bareClassID(q.LabClassID) == bareClassID(t.LabClassID) && q.SlotPref == t.SlotPref && q.FacultyPref == t.FacultyPref {
 			return
 		}
 	}

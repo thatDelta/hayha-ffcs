@@ -120,3 +120,67 @@ func looksLikeName(t string) bool {
 	}
 	return letters >= 3 && float64(letters) >= 0.5*float64(len(strings.ReplaceAll(t, " ", "")))
 }
+
+type plainRow struct{ slot, venue, faculty string }
+
+// radiolessRows finds section rows the portal lists without a radio (a full
+// section can come without one): rows of a table headed "Slot" whose first
+// cell is just a slot and that hold no input named in radios.
+func radiolessRows(doc *html.Node, facs map[*html.Node]string, radios ...string) []plainRow {
+	var out []plainRow
+	walk(doc, func(t *html.Node) bool {
+		if t.Type != html.ElementNode || t.Data != "table" {
+			return true
+		}
+		rows := ownRows(t)
+		headed := false
+		for _, tr := range rows {
+			for c := tr.FirstChild; c != nil; c = c.NextSibling {
+				if c.Type == html.ElementNode && (c.Data == "th" || c.Data == "td") && strings.EqualFold(clean(nodeText(c)), "slot") {
+					headed = true
+				}
+			}
+		}
+		if !headed {
+			return true
+		}
+		for _, tr := range rows {
+			hasRadio := false
+			walk(tr, func(x *html.Node) bool {
+				if x.Type == html.ElementNode && x.Data == "input" {
+					for _, r := range radios {
+						if attr(x, "name") == r {
+							hasRadio = true
+						}
+					}
+				}
+				return !hasRadio
+			})
+			if hasRadio {
+				continue
+			}
+			var cells []string
+			for c := tr.FirstChild; c != nil; c = c.NextSibling {
+				if c.Type == html.ElementNode && c.Data == "td" {
+					cells = append(cells, clean(nodeText(c)))
+				}
+			}
+			if len(cells) < 3 {
+				continue
+			}
+			slot := findSlot(cells[0])
+			if slot == "" || len(cells[0]) > len(slot)+2 {
+				continue
+			}
+			r := plainRow{slot: slot, venue: reVenue.FindString(strings.Join(cells, " | "))}
+			if f, ok := facs[tr]; ok && looksLikeName(f) {
+				r.faculty = f
+			} else if looksLikeName(cells[2]) {
+				r.faculty = cells[2]
+			}
+			out = append(out, r)
+		}
+		return true
+	})
+	return out
+}

@@ -26,7 +26,7 @@ hayha-ffcs
 
 The binary goes to `$(go env GOPATH)/bin`; add that to your PATH if `hayha-ffcs` isn't found. Update with the same command.
 
-If `@latest` still gives you an old version (the Go module proxy caches it for a while), install the release tag directly, e.g. `@v1.3.3`, or add `GOPROXY=direct`.
+If `@latest` still gives you an old version (the Go module proxy caches it for a while), install the release tag directly, e.g. `@v1.4.0`, or add `GOPROXY=direct`.
 
 ## Build from source
 
@@ -82,7 +82,12 @@ For a course you hold that the portal lets you modify (e.g. soft skills):
 - `enter` → `Y` switches now via the portal's own Update. It's a single atomic request, so you keep your seat until the switch succeeds. The result is verified on View/Modify.
 - `ctrl+w` watches that section and switches the moment it has a seat
 
-The portal refuses Modify for theory/lab co-requisite pairs ("delete and enroll again").
+The portal refuses Modify for theory/lab co-requisite pairs ("delete and enroll again"), and hides their sections while you hold them. For those (needs drops on, `D`):
+- `p` reads the sections: drops your class, reads the page, re-registers the same class (seat open ~0.5–1 s, same as a reset)
+- `enter` on a section with a seat switches to it the same way: drop → take it if the seat is still there (with a lab that fits) → otherwise your own class straight back. Verified on View/Modify.
+- `ctrl+w` watches a section: each check drops yours briefly (one check every 20 s, `reseat_sec` in the config), stops on the first check that doesn't end with you verified in a class.
+
+**Full sections** are listed too (the portal shows them without a radio button; "full" in the seats column). `ctrl+w` watches one by slot + faculty and registers it when a seat opens.
 
 ## Sniper
 
@@ -90,6 +95,7 @@ No typing: in **Browse**, open a course, pick a section (and its lab) and press 
 
 Watching is read-only: a course you don't hold can be polled while you keep everything you have. The first poll lists every section with slot, faculty and seats.
 
+- **Same slot as a course you hold**: a section clashing with exactly one held course (and its lab) swaps that course out automatically. You don't need to name it. With drops off it only alerts. Sections clashing with two different courses are skipped.
 - **Swap out** (e.g. `BCSE419L`): when the target section clashes with a course you hold, it confirms the target still has a seat *and* a compatible lab, then drops that course, registers the target, and restores the old course if the target fails. Needs `allow_drop`; without it the sniper only alerts.
 - Theory+lab courses register like the browser: select the theory (`viewCorrespondingCourse`, which lists the compatible labs), then theory+lab in one request.
 
@@ -113,6 +119,8 @@ In **My Courses**: `space` selects courses (a theory selects its lab too), `t` s
 There are two methods. The tool picks per course:
 - **Modify (never dropped):** soft skills (which can't be dropped) and theory-only courses with a free section. It switches to another section (same slot first, never one that clashes) and straight back to your class via the portal's Update. You hold the course throughout; the worst case is ending up in the temporary section.
 - **Drop + re-add:** theory+lab pairs (the portal refuses Modify for them) and theory-only courses with no free section.
+
+**Before any drop** the tool proves it can reach the course's page again: for a course you hold, the portal must answer "already registered" in the course's category, trying the known category, then the others with Re-registration first. If none answers, it does not drop. This is checked once per course per session, and it leaves the right category selected, so the separate category request is skipped.
 
 Sequence: drop → reload the course page (it appears once dropped) → register **your same class** with the page's exact request (30 ms retries for 8 s) → verify. A snapshot is written to `~/.vtop-sniper/snapshots/` first, and `d` does a dry run.
 

@@ -140,8 +140,14 @@ func (s *Sniper) loopModify(h Course) {
 		var err error
 		s.c.shared(func() { m, err = s.c.ModifyPage(h) })
 		if err != nil {
-			if m != nil && m.Info != "" {
-				s.finish(false, "portal won't modify %s: %s", h.CourseCode, m.Info)
+			if m != nil {
+				// theory/lab pairs etc.: the only way to another section of
+				// the same course is drop → look → take it or put yours back
+				if !s.cfg.AllowDrop {
+					s.finish(false, "portal won't modify %s (%s). Switching sections of it needs a drop: press D on the menu to turn drops on, then snipe again", h.CourseCode, firstNonEmpty(m.Info, "no options"))
+					return
+				}
+				s.loopReseat(h, firstNonEmpty(m.Info, "no modify options"))
 				return
 			}
 			s.emit("err", "poll: %v (retry in %s)", err, backoff)
@@ -258,23 +264,53 @@ func (s *Sniper) loopAdd() {
 		out, gone := s.swapOut()
 		cands := FilterSections(p.Theory, s.t.SlotPref)
 		var hit *Section
+		var hitOut *Course
+		var hitGone map[string]bool
 		for i := range cands {
 			sec := cands[i]
 			if s.t.ClassID != "" && bareClassID(sec.ClassID) != bareClassID(s.t.ClassID) {
 				continue
 			}
-			// clashes with the swap-out course are fine: it leaves in the swap
-			if !s.facultyOK(sec.Faculty, sec.Venue) || sec.Seats <= 0 || s.clashKept(sec.Slot, gone) != nil {
+			if !s.facultyOK(sec.Faculty, sec.Venue) || sec.Seats <= 0 {
 				continue
 			}
-			if hit == nil || sec.Seats > hit.Seats {
-				hit = &cands[i]
+			// clashes with the swap-out course are fine: it leaves in the swap.
+			// With none named, a section in the slot of ONE course you hold
+			// (and its lab) swaps that course out.
+			var secOut *Course
+			secGone := gone
+			if s.clashKept(sec.Slot, gone) != nil {
+				if out != nil {
+					continue
+				}
+				if secOut, secGone = s.autoSwapOut(sec.Slot); secOut == nil {
+					continue
+				}
 			}
+			better := hit == nil || (secOut == nil && hitOut != nil) ||
+				((secOut == nil) == (hitOut == nil) && sec.Seats > hit.Seats)
+			if better {
+				hit, hitOut, hitGone = &cands[i], secOut, secGone
+			}
+		}
+		if hit != nil && hitOut != nil {
+			out, gone = hitOut, hitGone
 		}
 		if polls == 1 {
 			s.emit("info", "%d sections, %d in your slot filter", len(p.Theory), len(cands))
 			for _, sec := range SortSections(p.Theory, s.t.SlotPref) {
-				s.emit("info", "  %-10s %-9s %-28s %3d seats", sec.Slot, sec.Venue, sec.Faculty, sec.Seats)
+				tag := ""
+				if h := s.clashKept(sec.Slot, nil); h != nil {
+					tag = " — clashes " + h.CourseCode
+					if o, _ := s.autoSwapOut(sec.Slot); o != nil && s.t.SwapOut == "" {
+						tag += " (would swap it out)"
+					}
+				}
+				seats := fmt.Sprintf("%3d seats", sec.Seats)
+				if sec.Full {
+					seats = "full"
+				}
+				s.emit("info", "  %-10s %-9s %-28s %s%s", sec.Slot, sec.Venue, sec.Faculty, seats, tag)
 			}
 			if out != nil {
 				s.emit("info", "swap mode: %s is dropped only once a seat (and a compatible lab) is confirmed", out.CourseCode)
@@ -381,6 +417,33 @@ func (s *Sniper) swapOut() (*Course, map[string]bool) {
 	return nil, nil
 }
 
+// autoSwapOut: when every held course clashing with slot is one course (and
+// its co-requisite lab/theory), that course and the codes leaving with it.
+func (s *Sniper) autoSwapOut(slot string) (*Course, map[string]bool) {
+	var out *Course
+	for i := range s.held {
+		h := &s.held[i]
+		if h.CourseCode == s.t.CourseCode || coreqPartner(s.t.CourseCode, []Course{*h}) != nil || !slotsClash(h.Slot, slot) {
+			continue
+		}
+		switch {
+		case out == nil:
+			out = h
+		case out.CourseCode == h.CourseCode || coreqPartner(out.CourseCode, []Course{*h}) != nil:
+		default:
+			return nil, nil // clashes with two different courses
+		}
+	}
+	if out == nil {
+		return nil, nil
+	}
+	gone := map[string]bool{out.CourseCode: true}
+	if p := coreqPartner(out.CourseCode, s.held); p != nil {
+		gone[p.CourseCode] = true
+	}
+	return out, gone
+}
+
 // clashKept reports a clash with a held course you'd keep (skips the target
 // itself and anything leaving in a swap).
 func (s *Sniper) clashKept(slot string, gone map[string]bool) *Course {
@@ -449,4 +512,84 @@ func (q *Squad) Running() bool {
 		}
 	}
 	return false
+}
+
+// loopReseat snipes another section of a course you hold that the portal
+// won't Modify. Its sections are hidden while you hold it, so each attempt
+// drops your class, reads the page, takes the target if it has a seat and
+// otherwise puts your class straight back (ReseatOp). Attempts are spaced
+// ReseatSec apart (default 20 s) because each one opens your seat briefly.
+// Any attempt that doesn't end with you verified in a class stops the sniper.
+func (s *Sniper) loopReseat(h Course, why string) {
+	every := time.Duration(s.cfg.ReseatSec) * time.Second
+	if every < 5*time.Second {
+		every = 20 * time.Second
+	}
+	s.emit("warn", "portal won't modify %s (%s): each check drops your class, reads the sections and re-registers yours unless the target has a seat — one check every %s", h.CourseCode, why, every)
+	want := func(sec Section) bool {
+		if s.t.ClassID != "" {
+			return bareClassID(sec.ClassID) == bareClassID(s.t.ClassID)
+		}
+		if len(FilterSections([]Section{sec}, s.t.SlotPref)) == 0 || !s.facultyOK(sec.Faculty, sec.Venue) {
+			return false
+		}
+		return s.clashWithHeld(sec.Slot, "") == nil
+	}
+	for n := 1; ; n++ {
+		select {
+		case <-s.stop:
+			s.finish(false, "stopped")
+			return
+		default:
+		}
+		fresh := s.held
+		var ferr error
+		s.c.shared(func() { fresh, _, ferr = s.c.RegisteredCourses() })
+		if ferr != nil {
+			s.emit("err", "View/Modify: %v (retry in %s)", ferr, every)
+			if !s.wait(every) {
+				s.finish(false, "stopped")
+				return
+			}
+			continue
+		}
+		var cur *Course
+		for i := range fresh {
+			if fresh[i].CourseCode == h.CourseCode {
+				cur = &fresh[i]
+			}
+		}
+		if cur == nil {
+			s.finish(false, "%s is no longer registered — stopped (check View/Modify)", h.CourseCode)
+			return
+		}
+		critical := false
+		op := ReseatOp{Held: *cur, Registered: fresh, Want: want, LabClass: s.t.LabClassID, LabPref: s.t.LabSlotPref, AllowDrop: true}
+		got, page, err := op.Run(s.c, func(st OpStep) {
+			lvl := map[string]string{"ok": "info", "warn": "warn"}[st.Status]
+			if lvl == "" {
+				lvl, critical = "err", true
+			}
+			s.emit(lvl, "#%d %s: %s (%s)", n, st.Step, st.Detail, st.Took.Round(time.Millisecond))
+		})
+		if n == 1 && page != nil {
+			for _, sec := range SortSections(page.Theory, s.t.SlotPref) {
+				s.emit("info", "  %-10s %-9s %-28s %3d seats", sec.Slot, sec.Venue, sec.Faculty, sec.Seats)
+			}
+		}
+		switch {
+		case err == nil && got != nil:
+			s.finish(true, "SWITCHED %s to %s %s (%s)", h.CourseCode, got.Slot, got.Venue, got.Faculty)
+			return
+		case errors.Is(err, errReseatNoSeat) && !critical:
+			// back in your own class, verified
+		default:
+			s.finish(false, "stopped after check #%d: %v — check View/Modify", n, err)
+			return
+		}
+		if !s.wait(every) {
+			s.finish(false, "stopped")
+			return
+		}
+	}
 }
